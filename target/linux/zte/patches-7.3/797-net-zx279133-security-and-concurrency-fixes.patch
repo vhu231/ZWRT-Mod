@@ -1,0 +1,752 @@
+From: danbao <4090783+danbao@users.noreply.github.com>
+Subject: [PATCH] net: zx279133: fix SRCU lifetime, locking, mcast/FTTR parsing, and CAP_NET_ADMIN checks
+
+Address kernel driver security and concurrency defects tracked in vhu231/ZWRT-Mod#5:
+
+- zx279133-wifi.c: protect all sleeping readers of zx279133_wifi_primary_eth
+  (TCF prepare/verify/wait_empty/dump_pending, wltbl_bssid_update,
+  vport_set_ps_punt, tm_red_relax, reorder_init) with a dedicated SRCU domain
+  (zx279133_wifi_primary_srcu) synchronized in zx279133_wifi_cleanup_action()
+  so eth cannot be freed across mutex_lock()/usleep_range(); replace busy-spin
+  udelay(100) in zte_woe_tcf_wait_empty() with usleep_range(100, 200); move
+  snap[ZTE_WOE_REORDER_MAX_BAIDS] off the kernel stack via kcalloc() in
+  zx279133_wifi_reorder_debugfs_show().
+- zx279133-woe.c: hold p->tx_lock around zte_woe_seed_tx_rings_locked() and
+  zte_woe_sync_tok_in_flight_locked() in woe_init_all() to match woe_reset_port().
+- zx279133-mcast.c: validate IPv4 version/IHL and IPv6 version in
+  zx279133_mcast_rx_match(); guard skb_headlen(skb) against underflow/over-read
+  before indexing Ethernet/VLAN/L3 headers in zx279133_mcast_rx_cpu_copy(); and
+  check in_ifindex inside the scan loop so multi-bridge (vid, G) entries match
+  the correct ingress device.
+- zx279133-fttr.c: linearize Ethernet/VLAN headers with pskb_may_pull() before
+  reading skb->data in zx279133_companion_fttr_xmit(); enforce
+  capable(CAP_NET_ADMIN) in fttr_hairpin_store(), fttr_onu_mask_store(), and
+  fttr_flush_onu_store(); serialize fttr_mc_gem_store() read-modify-sync-rollback
+  with zx279133_fttr_mc_gem_lock (outside datapath_lock).
+- zx279133-np.c: release wifi_reorder_lock between BAIDs with cond_resched() in
+  zx279133_np_reorder_diag_snap(); commit eth->fttr_hp_isolate in
+  zx279133_fttr_hp_words_sync_locked() only after both IRAM write sequences
+  succeed; hold eth->np_ind_lock around zx279133_mcast_route_hooks_locked() and
+  zx279133_ppu_scrub_idle_range() in zx279133_ppu_mcode_restore().
+- zx279133-6in4.c: serialize zfp_6in4 state reads/updates with a leaf spinlock
+  (zfp_6in4_info_lock) to eliminate data races in zx279133_6in4_info() without
+  introducing an o->lock -> datapath_lock inversion.
+
+---
+diff --git a/drivers/net/ethernet/zte/zx279133-6in4.c b/drivers/net/ethernet/zte/zx279133-6in4.c
+index e8d00daa6..089964ee2 100644
+--- a/drivers/net/ethernet/zte/zx279133-6in4.c
++++ b/drivers/net/ethernet/zte/zx279133-6in4.c
+@@ -35,6 +35,7 @@
+ 
+ #include <linux/delay.h>
+ #include <linux/lockdep.h>
++#include <linux/spinlock.h>
+ 
+ #include "zx279133.h"
+ 
+@@ -256,6 +257,8 @@ static const struct {
+ 	{ ZFP_TNL_RET_PC, 0x0290081080044000ULL },	/* SPR[2][2]==0 -> 290 */
+ };
+ 
++static DEFINE_SPINLOCK(zfp_6in4_info_lock);
++
+ static struct {
+ 	struct zx279133_eth *eth;
+ 	__be32 local;
+@@ -410,7 +413,9 @@ int zx279133_6in4_get(struct zx279133_eth *eth, __be32 local, __be32 remote)
+ 	if (zfp_6in4.users && (zfp_6in4.eth != eth ||
+ 			       zfp_6in4.local != local ||
+ 			       zfp_6in4.remote != remote)) {
++		spin_lock(&zfp_6in4_info_lock);
+ 		zfp_6in4.refused_busy++;
++		spin_unlock(&zfp_6in4_info_lock);
+ 		return -EBUSY;
+ 	}
+ 
+@@ -428,28 +433,37 @@ int zx279133_6in4_get(struct zx279133_eth *eth, __be32 local, __be32 remote)
+ 			goto out;
+ 		if (ret)
+ 			goto out_get;
++		spin_lock(&zfp_6in4_info_lock);
+ 		zfp_6in4.hook_lost++;
+ 		zfp_6in4.armed = false;
++		spin_unlock(&zfp_6in4_info_lock);
+ 		ret = zfp_6in4_unhook_locked(eth);
+ 		if (ret)
+ 			goto out;
+ 	}
+ 	ret = zfp_6in4_check_locked(eth, false);
+ 	if (ret) {
+-		if (ret == -ESTALE)
++		if (ret == -ESTALE) {
++			spin_lock(&zfp_6in4_info_lock);
+ 			zfp_6in4.refused_stale++;
++			spin_unlock(&zfp_6in4_info_lock);
++		}
+ 		goto out;
+ 	}
+ 	ret = zfp_6in4_arm_locked(eth, local, remote);
+ 	if (ret)
+ 		goto out;
++	spin_lock(&zfp_6in4_info_lock);
+ 	zfp_6in4.armed = true;
+ 	zfp_6in4.arms++;
++	spin_unlock(&zfp_6in4_info_lock);
+ out_get:
++	spin_lock(&zfp_6in4_info_lock);
+ 	zfp_6in4.eth = eth;
+ 	zfp_6in4.local = local;
+ 	zfp_6in4.remote = remote;
+ 	zfp_6in4.users++;
++	spin_unlock(&zfp_6in4_info_lock);
+ 	ret = 0;
+ out:
+ 	zx279133_pps_agclk_put(eth, gate);
+@@ -460,11 +474,15 @@ int zx279133_6in4_get(struct zx279133_eth *eth, __be32 local, __be32 remote)
+ void zx279133_6in4_put(struct zx279133_eth *eth)
+ {
+ 	u32 gate;
++	bool last;
+ 
+ 	lockdep_assert_held(&eth->datapath_lock);
+ 	if (WARN_ON_ONCE(!zfp_6in4.users || zfp_6in4.eth != eth))
+ 		return;
+-	if (--zfp_6in4.users)
++	spin_lock(&zfp_6in4_info_lock);
++	last = (--zfp_6in4.users == 0);
++	spin_unlock(&zfp_6in4_info_lock);
++	if (!last)
+ 		return;
+ 	if (zfp_6in4.armed && eth->ppu_mcode_prepared) {
+ 		mutex_lock(&eth->np_ind_lock);
+@@ -474,22 +492,26 @@ void zx279133_6in4_put(struct zx279133_eth *eth)
+ 		zx279133_pps_agclk_put(eth, gate);
+ 		mutex_unlock(&eth->np_ind_lock);
+ 	}
++	spin_lock(&zfp_6in4_info_lock);
+ 	zfp_6in4.armed = false;
+ 	zfp_6in4.disarms++;
+ 	zfp_6in4.local = 0;
+ 	zfp_6in4.remote = 0;
++	spin_unlock(&zfp_6in4_info_lock);
+ }
+ 
+ void zx279133_6in4_info(struct zx279133_eth *eth, struct zte_nppt_6in4_info *info)
+ {
+ 	memset(info, 0, sizeof(*info));
+-	if (zfp_6in4.eth && zfp_6in4.eth != eth)
+-		return;
+-	info->armed = zfp_6in4.armed;
+-	info->users = zfp_6in4.users;
+-	info->arms = zfp_6in4.arms;
+-	info->disarms = zfp_6in4.disarms;
+-	info->refused_stale = zfp_6in4.refused_stale;
+-	info->refused_busy = zfp_6in4.refused_busy;
+-	info->hook_lost = zfp_6in4.hook_lost;
++	spin_lock(&zfp_6in4_info_lock);
++	if (!zfp_6in4.eth || zfp_6in4.eth == eth) {
++		info->armed = zfp_6in4.armed;
++		info->users = zfp_6in4.users;
++		info->arms = zfp_6in4.arms;
++		info->disarms = zfp_6in4.disarms;
++		info->refused_stale = zfp_6in4.refused_stale;
++		info->refused_busy = zfp_6in4.refused_busy;
++		info->hook_lost = zfp_6in4.hook_lost;
++	}
++	spin_unlock(&zfp_6in4_info_lock);
+ }
+diff --git a/drivers/net/ethernet/zte/zx279133-fttr.c b/drivers/net/ethernet/zte/zx279133-fttr.c
+index 0ae22dff9..720c03802 100644
+--- a/drivers/net/ethernet/zte/zx279133-fttr.c
++++ b/drivers/net/ethernet/zte/zx279133-fttr.c
+@@ -1317,7 +1317,7 @@ static netdev_tx_t zx279133_companion_fttr_xmit(struct sk_buff *skb,
+ 	u16 vid = 0, dst_gem, in_gem;
+ 
+ 	if (!READ_ONCE(eth->fttr_enabled) || !netif_running(eth->ndev) ||
+-	    skb->len < ETH_HLEN) {
++	    !pskb_may_pull(skb, ETH_HLEN)) {
+ 		dev_kfree_skb_any(skb);
+ 		return NETDEV_TX_OK;
+ 	}
+@@ -1325,7 +1325,8 @@ static netdev_tx_t zx279133_companion_fttr_xmit(struct sk_buff *skb,
+ 	if (skb_vlan_tag_present(skb))
+ 		vid = skb_vlan_tag_get_id(skb);
+ 	else if (skb->len >= VLAN_ETH_HLEN &&
+-		 eth_type_vlan(htons(get_unaligned_be16(skb->data + 2 * ETH_ALEN))))
++		 eth_type_vlan(htons(get_unaligned_be16(skb->data + 2 * ETH_ALEN))) &&
++		 pskb_may_pull(skb, VLAN_ETH_HLEN))
+ 		vid = get_unaligned_be16(skb->data + 2 * ETH_ALEN + 2) &
+ 		      VLAN_VID_MASK;
+ 
+@@ -1562,6 +1563,8 @@ static ssize_t fttr_hairpin_store(struct device *dev,
+ 	bool en;
+ 	int ret;
+ 
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
+ 	if (!eth)
+ 		return -ENODEV;
+ 	ret = kstrtobool(buf, &en);
+@@ -1679,6 +1682,8 @@ static ssize_t fttr_mc_gem_show(struct device *dev,
+ 			  READ_ONCE(eth->fttr_mcgem_active));
+ }
+ 
++static DEFINE_MUTEX(zx279133_fttr_mc_gem_lock);
++
+ static ssize_t fttr_mc_gem_store(struct device *dev,
+ 				 struct device_attribute *attr,
+ 				 const char *buf, size_t count)
+@@ -1696,11 +1701,13 @@ static ssize_t fttr_mc_gem_store(struct device *dev,
+ 		return ret;
+ 	if (gem && gem != ZX279133_ZX201_FTTR_MC_GEM && gem != 0x0fffU)
+ 		return -EINVAL;
++	mutex_lock(&zx279133_fttr_mc_gem_lock);
+ 	prev = READ_ONCE(eth->fttr_mc_gem);
+ 	WRITE_ONCE(eth->fttr_mc_gem, gem);
+ 	ret = zx279133_fttr_mc_gem_sync(eth);
+ 	if (ret)
+ 		WRITE_ONCE(eth->fttr_mc_gem, prev);
++	mutex_unlock(&zx279133_fttr_mc_gem_lock);
+ 	return ret ? ret : count;
+ }
+ static DEVICE_ATTR_RW(fttr_mc_gem);
+@@ -1803,6 +1810,8 @@ static ssize_t fttr_onu_mask_store(struct device *dev,
+ 	struct zx279133_eth *eth = zx279133_fttr_eth_from_dev(dev);
+ 	u32 mask = 0;
+ 
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
+ 	if (!eth)
+ 		return -ENODEV;
+ 	if (kstrtou32(buf, 0, &mask))
+@@ -1819,6 +1828,8 @@ static ssize_t fttr_flush_onu_store(struct device *dev,
+ 	struct zx279133_eth *eth = zx279133_fttr_eth_from_dev(dev);
+ 	u8 onu_id = 0xffU;
+ 
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
+ 	if (!eth)
+ 		return -ENODEV;
+ 	if (!sysfs_streq(buf, "all")) {
+diff --git a/drivers/net/ethernet/zte/zx279133-mcast.c b/drivers/net/ethernet/zte/zx279133-mcast.c
+index 748022c26..7ba15cbed 100644
+--- a/drivers/net/ethernet/zte/zx279133-mcast.c
++++ b/drivers/net/ethernet/zte/zx279133-mcast.c
+@@ -428,7 +428,10 @@ static bool zx279133_mcast_rx_match(const struct zx279133_mcast_key *k, u16 vid,
+ 	if (proto == htons(ETH_P_IP)) {
+ 		const struct iphdr *iph = (const struct iphdr *)l3;
+ 
+-		if (k->is_ipv6 || l3_len < sizeof(*iph) || iph->daddr != k->dst.ip4)
++		if (k->is_ipv6 || l3_len < sizeof(*iph) ||
++		    iph->version != 4 || iph->ihl < 5 ||
++		    l3_len < (unsigned int)iph->ihl * 4U ||
++		    iph->daddr != k->dst.ip4)
+ 			return false;
+ 		/* reports and queries to G belong to the bridge */
+ 		if (iph->protocol == IPPROTO_IGMP)
+@@ -440,6 +443,7 @@ static bool zx279133_mcast_rx_match(const struct zx279133_mcast_key *k, u16 vid,
+ 		const struct ipv6hdr *ip6h = (const struct ipv6hdr *)l3;
+ 
+ 		if (!k->is_ipv6 || l3_len < sizeof(*ip6h) ||
++		    ip6h->version != 6 ||
+ 		    !ipv6_addr_equal(&ip6h->daddr, &k->dst.ip6))
+ 			return false;
+ 		/* MLD rides in hop-by-hop + ICMPv6 */
+@@ -463,14 +467,15 @@ bool zx279133_mcast_rx_cpu_copy(struct sk_buff *skb,
+ 	const struct zx279133_mcast_rx_entry *hit = NULL;
+ 	const struct zx279133_mcast_rx_tbl *t;
+ 	unsigned int hlen = ETH_HLEN, i;
++	bool other_dev = false;
+ 	__be16 proto;
+ 	u16 vid = 0;
+ 
+-	if (skb->len < ETH_HLEN + 20 || !is_multicast_ether_addr(skb->data))
++	if (skb_headlen(skb) < ETH_HLEN + 20 || !is_multicast_ether_addr(skb->data))
+ 		return false;
+ 	proto = get_unaligned((__be16 *)(skb->data + 2 * ETH_ALEN));
+ 	if (proto == htons(ETH_P_8021Q)) {
+-		if (skb->len < VLAN_ETH_HLEN + 20)
++		if (skb_headlen(skb) < VLAN_ETH_HLEN + 20)
+ 			return false;
+ 		vid = get_unaligned_be16(skb->data + ETH_HLEN) & VLAN_VID_MASK;
+ 		proto = get_unaligned((__be16 *)(skb->data + ETH_HLEN + 2));
+@@ -480,19 +485,20 @@ bool zx279133_mcast_rx_cpu_copy(struct sk_buff *skb,
+ 	rcu_read_lock();
+ 	t = rcu_dereference(zx279133_mcast_rx_tbl);
+ 	for (i = 0; t && i < t->count; i++) {
+-		if (zx279133_mcast_rx_match(&t->e[i].key, vid,
+-					    skb->data + hlen,
+-					    skb_headlen(skb) - hlen, proto)) {
++		if (!zx279133_mcast_rx_match(&t->e[i].key, vid,
++					     skb->data + hlen,
++					     skb_headlen(skb) - hlen, proto))
++			continue;
++		/* only frames from the group's own ingress (not LAN, Wi-Fi, DSA) */
++		if (t->e[i].in_ifindex == rx_dev->ifindex) {
+ 			hit = &t->e[i];
+ 			break;
+ 		}
+-	}
+-	/* only frames from the group's own ingress (not LAN, Wi-Fi, DSA) */
+-	if (hit && hit->in_ifindex != rx_dev->ifindex) {
+-		atomic64_inc(&zx279133_mcast_rx_other_dev);
+-		hit = NULL;
++		other_dev = true;
+ 	}
+ 	if (!hit) {
++		if (other_dev)
++			atomic64_inc(&zx279133_mcast_rx_other_dev);
+ 		rcu_read_unlock();
+ 		return false;
+ 	}
+diff --git a/drivers/net/ethernet/zte/zx279133-np.c b/drivers/net/ethernet/zte/zx279133-np.c
+index 00050048b..cf763c5d6 100644
+--- a/drivers/net/ethernet/zte/zx279133-np.c
++++ b/drivers/net/ethernet/zte/zx279133-np.c
+@@ -18,6 +18,7 @@
+ #include <linux/mm.h>
+ #include <linux/module.h>
+ #include <linux/regmap.h>
++#include <linux/sched.h>
+ #include <linux/seq_file.h>
+ #include <linux/unaligned.h>
+ #include <linux/zte_nppt_woe.h>
+@@ -7831,16 +7832,27 @@ void zx279133_np_reorder_diag_snap(struct zx279133_eth *eth,
+ 			mask |= BIT_ULL(b);
+ 	}
+ 	snap->read_mask = mask;
++	zx279133_reorder_gate_exit(eth, saved_gate);
++	spin_unlock_bh(&eth->wifi_reorder_lock);
++
+ 	for (b = 0; b < cap; b++) {
+ 		if (!(mask & BIT_ULL(b)))
+ 			continue;
++		spin_lock_bh(&eth->wifi_reorder_lock);
++		if (!READ_ONCE(eth->hardware_prepared) ||
++		    !eth->wifi_reorder_enabled) {
++			spin_unlock_bh(&eth->wifi_reorder_lock);
++			break;
++		}
++		saved_gate = zx279133_reorder_gate_enter(eth);
+ 		snap->hw[b].t0_err = (s8)__zx279133_np_reorder_ind_read_atomic(
+ 			eth, 0U, (u16)b, &snap->hw[b].t0_d0, &snap->hw[b].t0_d1);
+ 		snap->hw[b].t4_err = (s8)__zx279133_np_reorder_ind_read_atomic(
+ 			eth, 4U, (u16)b, &snap->hw[b].t4_d0, &snap->hw[b].t4_d1);
++		zx279133_reorder_gate_exit(eth, saved_gate);
++		spin_unlock_bh(&eth->wifi_reorder_lock);
++		cond_resched();
+ 	}
+-	zx279133_reorder_gate_exit(eth, saved_gate);
+-	spin_unlock_bh(&eth->wifi_reorder_lock);
+ }
+ #endif
+ 
+@@ -8993,8 +9005,6 @@ static int zx279133_fttr_hp_words_sync_locked(struct zx279133_eth *eth,
+ 	if (isolate != eth->fttr_hp_isolate) {
+ 		ret = zx279133_ppu_hash_write(eth, ZFP_FTTR_HP_PC + 4U,
+ 					      &hp[ZFP_FTTR_L2HP_WORDS + 4U]);
+-		if (!ret)
+-			WRITE_ONCE(eth->fttr_hp_isolate, isolate);
+ 	}
+ 	if (!ret && prio != eth->fttr_hp_prio) {
+ 		ret = zx279133_ppu_hash_write(eth, ZFP_FTTR_HP_PC + 8U,
+@@ -9003,9 +9013,12 @@ static int zx279133_fttr_hp_words_sync_locked(struct zx279133_eth *eth,
+ 			WRITE_ONCE(eth->fttr_hp_prio, prio);
+ 	}
+ 	for (i = 0; !ret && l2hp_dirty &&
+-	     i < ZFP_FTTR_L2HP_WORDS; i += 4) {
++	     i < ZFP_FTTR_L2HP_WORDS; i += 4)
+ 		ret = zx279133_ppu_hash_write(eth, ZFP_FTTR_L2HP_PC + i, &hp[i]);
+-		if (!ret && i + 4U == ZFP_FTTR_L2HP_WORDS)
++	if (!ret) {
++		if (isolate != eth->fttr_hp_isolate)
++			WRITE_ONCE(eth->fttr_hp_isolate, isolate);
++		if (l2hp_dirty)
+ 			WRITE_ONCE(eth->fttr_l2hp_armed, arm);
+ 	}
+ 	zx279133_pps_agclk_put(eth, gate);
+@@ -11583,8 +11596,10 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+ 		zx279133_pps_agclk_put(eth, fttr_gate);
+ 	}
+ 	if (eth->mroute_hooked || eth->mroute_loaded) {
+-		u32 gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
++		u32 gate;
+ 
++		mutex_lock(&eth->np_ind_lock);
++		gate = zx279133_pps_agclk_get(eth, ZX279133_PPU_CORE_AGCLK);
+ 		if (eth->mroute_hooked) {
+ 			(void)zx279133_mcast_route_hooks_locked(eth, false);
+ 			usleep_range(10, 20);
+@@ -11595,6 +11610,7 @@ static void zx279133_ppu_mcode_restore(struct zx279133_eth *eth)
+ 		eth->mroute_hooked = false;
+ 		eth->mroute_loaded = false;
+ 		zx279133_pps_agclk_put(eth, gate);
++		mutex_unlock(&eth->np_ind_lock);
+ 	}
+ 	zx279133_ppu_ddr4_chain_restore(eth);
+ 	eth->ppu_prolog_active = false;
+diff --git a/drivers/net/ethernet/zte/zx279133-wifi.c b/drivers/net/ethernet/zte/zx279133-wifi.c
+index 1f7a82d8b..d75fa9d9e 100644
+--- a/drivers/net/ethernet/zte/zx279133-wifi.c
++++ b/drivers/net/ethernet/zte/zx279133-wifi.c
+@@ -43,6 +43,7 @@
+ #include <linux/rcupdate.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/seq_file.h>
++#include <linux/srcu.h>
+ #include <linux/tcp.h>
+ #include <linux/zte_nppt_offload.h>
+ #include <linux/zte_woe.h>
+@@ -57,6 +58,7 @@
+ #include "zx279133-mcast.h"
+ 
+ static struct zx279133_eth __rcu *zx279133_wifi_primary_eth __read_mostly;
++DEFINE_STATIC_SRCU(zx279133_wifi_primary_srcu);
+ static DEFINE_MUTEX(zx279133_wifi_reg_lock);
+ static atomic_t zx279133_wifi_static_key_refs = ATOMIC_INIT(0);
+ static bool wifi_wmm_qos = true;
+@@ -323,19 +325,24 @@ int zx279133_wifi_tcf_hw_prepare(void __iomem *woe_base, phys_addr_t pool_pa,
+ {
+ 	struct zx279133_eth *eth;
+ 	u32 gate;
+-	int ret;
++	int sidx, ret;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
+-	if (!eth)
+-		return -ENODEV;
+-	if (eth->is_zx279132 || eth->woe_ext_desc_32b)
+-		return -EOPNOTSUPP;
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
++	if (!eth) {
++		ret = -ENODEV;
++		goto out_unlock;
++	}
++	if (eth->is_zx279132 || eth->woe_ext_desc_32b) {
++		ret = -EOPNOTSUPP;
++		goto out_unlock;
++	}
+ 	if (!READ_ONCE(eth->hardware_prepared) ||
+ 	    !READ_ONCE(eth->qmg_prepared) ||
+-	    !READ_ONCE(eth->woe_sch_prepared))
+-		return -EAGAIN;
++	    !READ_ONCE(eth->woe_sch_prepared)) {
++		ret = -EAGAIN;
++		goto out_unlock;
++	}
+ 
+ 	mutex_lock(&eth->np_ind_lock);
+ 	gate = zx279133_nppt_gate_get(eth, ZX279133_SCH_AUTO_GATE_BIT);
+@@ -345,6 +352,8 @@ int zx279133_wifi_tcf_hw_prepare(void __iomem *woe_base, phys_addr_t pool_pa,
+ 	mutex_unlock(&eth->np_ind_lock);
+ 	if (ret)
+ 		atomic64_inc(&eth->wifi_tcf_hw_errors);
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ 	return ret;
+ }
+ 
+@@ -353,14 +362,15 @@ int zx279133_wifi_tcf_hw_verify(void __iomem *woe_base, phys_addr_t pool_pa,
+ {
+ 	struct zx279133_eth *eth;
+ 	u32 gate;
+-	int ret;
++	int sidx, ret;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth || eth->is_zx279132 || !READ_ONCE(eth->hardware_prepared) ||
+-	    !READ_ONCE(eth->qmg_prepared) || !READ_ONCE(eth->woe_sch_prepared))
+-		return -ENODEV;
++	    !READ_ONCE(eth->qmg_prepared) || !READ_ONCE(eth->woe_sch_prepared)) {
++		ret = -ENODEV;
++		goto out_unlock;
++	}
+ 
+ 	mutex_lock(&eth->np_ind_lock);
+ 	gate = zx279133_nppt_gate_get(eth, ZX279133_SCH_AUTO_GATE_BIT);
+@@ -368,6 +378,8 @@ int zx279133_wifi_tcf_hw_verify(void __iomem *woe_base, phys_addr_t pool_pa,
+ 				      hi_out, lo_out);
+ 	zx279133_nppt_gate_put(eth, gate);
+ 	mutex_unlock(&eth->np_ind_lock);
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ 	return ret;
+ }
+ 
+@@ -386,15 +398,14 @@ int zte_woe_tcf_wait_empty(unsigned int timeout_ms)
+ {
+ 	struct zx279133_eth *eth;
+ 	unsigned int polls = timeout_ms * 10U;
+-	int ret = 0;
++	int sidx, ret = 0;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth || eth->is_zx279132 || !READ_ONCE(eth->wifi_tcf_active) ||
+ 	    !READ_ONCE(eth->hardware_prepared) ||
+ 	    !READ_ONCE(eth->woe_sch_prepared))
+-		return 0;
++		goto out_unlock;
+ 
+ 	do {
+ 		u32 gate;
+@@ -405,13 +416,16 @@ int zte_woe_tcf_wait_empty(unsigned int timeout_ms)
+ 		zx279133_nppt_gate_put(eth, gate);
+ 		mutex_unlock(&eth->np_ind_lock);
+ 		if (ret != -EBUSY)
+-			return ret;
++			goto out_unlock;
+ 		if (!polls)
+ 			break;
+-		udelay(100);
++		usleep_range(100, 200);
+ 	} while (polls--);
+ 
+-	return -EBUSY;
++	ret = -EBUSY;
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(zte_woe_tcf_wait_empty);
+ 
+@@ -456,13 +470,13 @@ void zx279133_wifi_tcf_dump_pending(struct seq_file *s)
+ 	struct zx279133_eth *eth;
+ 	u16 q;
+ 	u32 shown = 0;
++	int sidx;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth || eth->is_zx279132 || !READ_ONCE(eth->wifi_tcf_active) ||
+ 	    !READ_ONCE(eth->hardware_prepared) || !READ_ONCE(eth->woe_sch_prepared))
+-		return;
++		goto out_unlock;
+ 
+ 	for (q = ZX133_TCF_B0_SHARED_QID;
+ 	     q < ZX133_TCF_B1_STA_BASE + ZX133_TCF_B1_STA_COUNT; q++) {
+@@ -480,6 +494,8 @@ void zx279133_wifi_tcf_dump_pending(struct seq_file *s)
+ 		seq_printf(s, " (+%u more)", shown - 16U);
+ 	if (shown)
+ 		seq_putc(s, '\n');
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ }
+ 
+ /* Allocate a per-STA TCF QID (25..63 on band 0, 65..191 on band 1; fallback 24/64) */
+@@ -2399,16 +2415,15 @@ int zte_wltbl_bssid_update(u8 vport, const u8 *bssid, u8 band_idx, bool valid)
+ 	struct zx279133_wifi_slot *sl;
+ 	u8 bss_idx = 0;
+ 	u32 extra_flags;
+-	int ret = -ENODEV;
++	int sidx, ret = -ENODEV;
+ 
+ 	if (vport < ZX279133_WIFI_VPORT_BASE ||
+ 	    vport > ZX279133_WIFI_DYN_VPORT_MAX)
+ 		return -EINVAL;
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth)
+-		return -ENODEV;
++		goto out_unlock;
+ 
+ 	sl = &eth->wifi_slots[vport - ZX279133_WIFI_VPORT_BASE];
+ 	bss_idx = READ_ONCE(sl->bss_idx);
+@@ -2419,6 +2434,8 @@ int zte_wltbl_bssid_update(u8 vport, const u8 *bssid, u8 band_idx, bool valid)
+ 							   band_idx, bss_idx,
+ 							   extra_flags, valid);
+ 	mutex_unlock(&eth->datapath_lock);
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(zte_wltbl_bssid_update);
+@@ -2430,7 +2447,7 @@ int zte_wifi_vport_set_ps_punt(u8 vport, bool asleep)
+ 	u8 bssid[ETH_ALEN];
+ 	u8 band_idx, bss_idx;
+ 	bool was_ps, up;
+-	int ret = -ENODEV;
++	int sidx, ret = -ENODEV;
+ 
+ 	if (!READ_ONCE(woe_ps_q11_punt))
+ 		return -EOPNOTSUPP;
+@@ -2438,19 +2455,22 @@ int zte_wifi_vport_set_ps_punt(u8 vport, bool asleep)
+ 	    vport > ZX279133_WIFI_DYN_VPORT_MAX)
+ 		return -EINVAL;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth || eth->is_zx279132)
+-		return -ENODEV;
++		goto out_unlock;
+ 
+ 	sl = &eth->wifi_slots[vport - ZX279133_WIFI_VPORT_BASE];
+-	if (!READ_ONCE(sl->used) || READ_ONCE(sl->is_usb))
+-		return -ENOENT;
++	if (!READ_ONCE(sl->used) || READ_ONCE(sl->is_usb)) {
++		ret = -ENOENT;
++		goto out_unlock;
++	}
+ 
+ 	was_ps = READ_ONCE(sl->ps_punt);
+-	if (was_ps == asleep)
+-		return 0;
++	if (was_ps == asleep) {
++		ret = 0;
++		goto out_unlock;
++	}
+ 
+ 	WRITE_ONCE(sl->ps_punt, asleep);
+ 	band_idx = READ_ONCE(sl->band_idx);
+@@ -2474,6 +2494,8 @@ int zte_wifi_vport_set_ps_punt(u8 vport, bool asleep)
+ 		ret = 0;
+ 	}
+ 	mutex_unlock(&eth->datapath_lock);
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(zte_wifi_vport_set_ps_punt);
+@@ -4033,18 +4055,19 @@ EXPORT_SYMBOL_GPL(zte_woe_ba_bar_ssn_update);
+ int zte_woe_tm_red_relax(bool enable)
+ {
+ 	struct zx279133_eth *eth;
+-	int ret = -ENODEV;
++	int sidx, ret = -ENODEV;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth)
+-		return -ENODEV;
++		goto out_unlock;
+ 
+ 	mutex_lock(&eth->datapath_lock);
+ 	if (eth->hardware_prepared)
+ 		ret = zx279133_tm_woe_red_relax_locked(eth, enable);
+ 	mutex_unlock(&eth->datapath_lock);
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(zte_woe_tm_red_relax);
+@@ -4052,13 +4075,12 @@ EXPORT_SYMBOL_GPL(zte_woe_tm_red_relax);
+ int zte_woe_reorder_init(bool enable, u32 max_active_baids)
+ {
+ 	struct zx279133_eth *eth;
+-	int ret = -ENODEV;
++	int sidx, ret = -ENODEV;
+ 
+-	rcu_read_lock();
+-	eth = rcu_dereference(zx279133_wifi_primary_eth);
+-	rcu_read_unlock();
++	sidx = srcu_read_lock(&zx279133_wifi_primary_srcu);
++	eth = srcu_dereference(zx279133_wifi_primary_eth, &zx279133_wifi_primary_srcu);
+ 	if (!eth)
+-		return -ENODEV;
++		goto out_unlock;
+ 
+ 	mutex_lock(&eth->datapath_lock);
+ 	if (eth->hardware_prepared) {
+@@ -4090,6 +4112,8 @@ int zte_woe_reorder_init(bool enable, u32 max_active_baids)
+ 		}
+ 	}
+ 	mutex_unlock(&eth->datapath_lock);
++out_unlock:
++	srcu_read_unlock(&zx279133_wifi_primary_srcu, sidx);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(zte_woe_reorder_init);
+@@ -4453,15 +4477,18 @@ static struct dentry *zx279133_wifi_reo_debugfs;
+ static int zx279133_wifi_reorder_debugfs_show(struct seq_file *s, void *unused)
+ {
+ 	struct zx279133_eth *eth = s->private;
+-	struct zx279133_wifi_ba_entry snap[ZTE_WOE_REORDER_MAX_BAIDS];
++	struct zx279133_wifi_ba_entry *snap;
+ 	u32 en = 0, tu = 0, age_thr = 0, age0 = 0, age1 = 0, sta0 = 0, sta1 = 0;
+ 	unsigned long flags, now = jiffies;
+ 	unsigned int b, i, cap;
+ 
+ 	if (!eth)
+ 		return 0;
++	snap = kcalloc(ZTE_WOE_REORDER_MAX_BAIDS, sizeof(*snap), GFP_KERNEL);
++	if (!snap)
++		return -ENOMEM;
+ 	spin_lock_irqsave(&eth->wifi_sta_lock, flags);
+-	memcpy(snap, eth->wifi_bas, sizeof(snap));
++	memcpy(snap, eth->wifi_bas, ZTE_WOE_REORDER_MAX_BAIDS * sizeof(*snap));
+ 	spin_unlock_irqrestore(&eth->wifi_sta_lock, flags);
+ 
+ 	spin_lock_bh(&eth->wifi_reorder_lock);
+@@ -4535,6 +4562,7 @@ static int zx279133_wifi_reorder_debugfs_show(struct seq_file *s, void *unused)
+ 			   r->old_ssn, r->new_ssn, r->delta, r->result);
+ 	}
+ 	spin_unlock_irqrestore(&zx279133_wifi_reo.lock, flags);
++	kfree(snap);
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(zx279133_wifi_reorder_debugfs);
+@@ -4583,6 +4611,7 @@ static void zx279133_wifi_cleanup_action(void *data)
+ 	if (rcu_access_pointer(zx279133_wifi_primary_eth) == eth) {
+ 		RCU_INIT_POINTER(zx279133_wifi_primary_eth, NULL);
+ 		synchronize_rcu();
++		synchronize_srcu(&zx279133_wifi_primary_srcu);
+ 	}
+ 	cancel_work_sync(&eth->wifi_sync_work);
+ 	cancel_delayed_work_sync(&eth->wifi_sta_work);
+diff --git a/drivers/net/ethernet/zte/zx279133-woe.c b/drivers/net/ethernet/zte/zx279133-woe.c
+index f99313923..e07c5ed25 100644
+--- a/drivers/net/ethernet/zte/zx279133-woe.c
++++ b/drivers/net/ethernet/zte/zx279133-woe.c
+@@ -2671,6 +2671,7 @@ void *woe_init_all(u32 woe_id, u32 chip_id, u32 bus_type)
+ {
+ 	struct zte_woe_dev *w = READ_ONCE(g_zte_woe);
+ 	struct zte_woe_port_ctx *p;
++	unsigned long flags;
+ 	u32 base_pa, tx_depth, tok_depth, buf_depth, rx_depth;
+ 
+ 	if (!zte_woe_port_valid(w, woe_id))
+@@ -2786,7 +2787,9 @@ void *woe_init_all(u32 woe_id, u32 chip_id, u32 bus_type)
+ 	base_pa = lower_32_bits(p->ddr_phys);
+ 	if (zte_woe_is_132(w)) {
+ 		zte_woe_132_program_mt7916_fmt(p);
++		spin_lock_irqsave(&p->tx_lock, flags);
+ 		zte_woe_seed_tx_rings_locked(p, false);
++		spin_unlock_irqrestore(&p->tx_lock, flags);
+ 
+ 		zte_woe_writel(p, ZX132_WOE_TX_TXD_RING_BASE,
+ 			       base_pa + ZTE_WOE_TX_TXDRING_OFFSET);
+@@ -2834,9 +2837,11 @@ void *woe_init_all(u32 woe_id, u32 chip_id, u32 bus_type)
+ 		zte_woe_133_program_mt7916_fmt(w);
+ 		zte_woe_133_tcf_activate_locked(w);
+ 		zte_woe_133_drain_tkpla_all(w);
++		spin_lock_irqsave(&p->tx_lock, flags);
+ 		if (p->bp_133_seeded)
+ 			zte_woe_sync_tok_in_flight_locked(w, p);
+ 		zte_woe_seed_tx_rings_locked(p, false);
++		spin_unlock_irqrestore(&p->tx_lock, flags);
+ 
+ 		writel(base_pa + zte_woe_tx_txd_off(p),
+ 		       w->base + ZX133_WOE_TX_TXD_RING_BASE(ring));
