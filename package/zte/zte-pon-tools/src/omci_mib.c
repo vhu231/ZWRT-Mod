@@ -1318,7 +1318,8 @@ static bool me332_run_step2(struct zte_pond_ctx *ctx, struct zte_omci_me *esc)
 	psks[0] = psk_cfg;
 	psks[1] = psk_zero;
 
-	for (pi = 0; pi < 2U && !matched; pi++) {
+	/* Do not silently downgrade an explicitly configured custom PSK to all-zero */
+	for (pi = 0; pi < (ctx->cfg.enh_psk_src == ZTE_PSK_CUSTOM ? 1U : 2U) && !matched; pi++) {
 		for (ci = 0; ci < ncand && !matched; ci++) {
 			if (me332_compute_auth_result(psks[pi], olt_tbl, onu_tbl,
 						      cands[ci].mode, cands[ci].crypto,

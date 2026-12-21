@@ -71,12 +71,20 @@ set_live_isolated() {
 	echo "$val" > "$f" 2>/dev/null || true
 }
 
+valid_ifname() {
+	case "$1" in
+	''|*[!a-zA-Z0-9_.-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 15 ]
+}
+
 apply_nft() {
 	local pairs="$1" uc mc br rest rules=""
 
 	command -v nft >/dev/null 2>&1 || return 1
 	while read -r uc mc br rest; do
 		[ -n "$uc" ] || continue
+		valid_ifname "$uc" && valid_ifname "$mc" || return 1
 		rules="${rules}		iifname \"${mc}\" oifname \"${uc}\" drop
 		iifname \"${uc}\" oifname \"${mc}\" drop
 "

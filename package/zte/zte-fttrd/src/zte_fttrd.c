@@ -736,7 +736,8 @@ static void load_uci_config(struct fttr_ctx *ctx)
 		fprintf(stderr, "zte-fttrd: LOID settings invalid (%s; loid_auth='%s' loid_me='%s' loid_profile='%s' loid='%s' loid_password='%s' loid_dup_check='%s' loid_retry_sec='%s'): new slaves keep the OMCC only\n",
 			lerr, lo.auth ? lo.auth : "", lo.me ? lo.me : "",
 			lo.profile ? lo.profile : "", lo.loid ? lo.loid : "",
-			lo.password ? lo.password : "", lo.dup_check ? lo.dup_check : "",
+			(lo.password && lo.password[0]) ? "***" : "",
+			lo.dup_check ? lo.dup_check : "",
 			lo.retry_sec ? lo.retry_sec : "");
 	uci_free_context(u);
 }

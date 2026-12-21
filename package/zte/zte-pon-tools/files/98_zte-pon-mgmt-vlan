@@ -1,12 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Populate pon.main.mgmt_vlan='auto' on kept /etc/config/pon files that
+# Populate pon.main.mgmt_vlan='off' on kept /etc/config/pon files that
 # predate management VLAN support.
 
 [ -n "$(uci -q get pon.main)" ] || exit 0
 [ -z "$(uci -q get pon.main.mgmt_vlan)" ] || exit 0
 
-uci -q set pon.main.mgmt_vlan='auto'
+uci -q set pon.main.mgmt_vlan='off'
 uci -q commit pon
 
 exit 0

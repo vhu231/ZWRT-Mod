@@ -143,10 +143,10 @@ return view.extend({
 			var stInfo = api.fmtOnuState(o.state, o.blocked);
 			var rxSt = o.online ? api.rxPowerStatus(o.onu_rx_dbm) : null;
 			return E('tr', {}, [
-				E('td', {}, o.onu_id >= 0 ? ('#' + o.onu_id) : '-'),
-				E('td', {}, E('strong', {}, o.alias || o.sn)),
-				E('td', { 'style': 'font-family:var(--zfttr-mono);' }, o.sn),
-				E('td', {}, o.model || '-'),
+				E('td', {}, [ o.onu_id >= 0 ? ('#' + o.onu_id) : '-' ]),
+				E('td', {}, E('strong', {}, [ String(o.alias || o.sn || '-') ])),
+				E('td', { 'style': 'font-family:var(--zfttr-mono);' }, [ String(o.sn || '-') ]),
+				E('td', {}, [ String(o.model || '-') ]),
 				E('td', {}, api.pill(stInfo.tone, stInfo.text)),
 				E('td', {}, o.online ? (Number(o.distance_m || 0).toFixed(1) + ' m') : '-'),
 				E('td', {}, [

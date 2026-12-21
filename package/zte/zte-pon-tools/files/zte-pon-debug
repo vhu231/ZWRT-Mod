@@ -68,7 +68,7 @@ cmd_summary() {
 	printf "omci_ik_mode : %s\n" "$(uci -q get pon.main.omci_ik_mode || echo 1)"
 	mcast_gem="$(uci -q get pon.main.mcast_gem || echo auto)"
 	printf "mcast_gem    : %s\n" "${mcast_gem:-auto}"
-	printf "mgmt_vlan    : %s\n" "$(uci -q get pon.main.mgmt_vlan || echo auto)"
+	printf "mgmt_vlan    : %s\n" "$(uci -q get pon.main.mgmt_vlan || echo off)"
 	printf "pon_sdt_wan  : %s\n" "$(cat "$NPU_SDT_PARAM" 2>/dev/null || echo n/a)"
 	printf "enh_sec_dis  : %s\n" "$(uci -q get pon.main.disable_enhanced_security || uci -q get pon.omci.disable_enhanced_security || echo 0)"
 	printf "enh_sec_mode : %s\n" "$(uci -q get pon.main.enh_sec_mode || uci -q get pon.omci.enh_sec_mode || echo auto)"

@@ -188,7 +188,9 @@ cmd_up() {
 	pon="$(pon_ifname)"
 	dev="${pon}.${vid}"
 	input=REJECT
-	[ "${MGMT_TRUST:-}" = "trusted" ] && input=ACCEPT
+	if [ "${MGMT_TRUST:-}" = "trusted" ] && [ "$(uci -q get pon.main.mgmt_allow_input 2>/dev/null || echo 0)" = "1" ]; then
+		input=ACCEPT
+	fi
 
 	for s in $SECTIONS; do
 		if sec_exists "$s" && ! sec_owned "$s"; then

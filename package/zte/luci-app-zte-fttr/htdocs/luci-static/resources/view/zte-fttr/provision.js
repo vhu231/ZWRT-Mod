@@ -218,10 +218,10 @@ return view.extend({
 		var lanAddr = function(lan) {
 			lan = lan || {};
 			if (lan.state === 'found')
-				return E('div', {}, [ '局域网地址：', ipLink(lan.address), E('span', { 'style': 'color:var(--zfttr-muted);' }, (lan.hostname ? ' · ' + lan.hostname : '') + seenText(lan.age)) ]);
+				return E('div', {}, [ '局域网地址：', ipLink(lan.address), E('span', { 'style': 'color:var(--zfttr-muted);' }, [ (lan.hostname ? ' · ' + lan.hostname : '') + seenText(lan.age) ]) ]);
 			if (lan.state === 'candidates') {
 				var list = (lan.candidates || []).map(function(c) {
-					return E('div', {}, [ ipLink(c.ip), E('span', { 'style': 'color:var(--zfttr-muted);' }, ' · ' + (c.hostname || c.mac || '-') + seenText(c.age)) ]);
+					return E('div', {}, [ ipLink(c.ip), E('span', { 'style': 'color:var(--zfttr-muted);' }, [ ' · ' + (c.hostname || c.mac || '-') + seenText(c.age) ]) ]);
 				});
 				return E('div', {}, [
 					E('div', { 'style': 'color:var(--zfttr-muted);' }, '该从光猫下的设备（局域网租约）：')
@@ -235,7 +235,7 @@ return view.extend({
 			if (!s.zwrt)
 				return lanAddr(s.lan);
 			if (s.address)
-				return E('div', {}, [ ipLink(s.address), s.hostname ? E('span', { 'style': 'color:var(--zfttr-muted);' }, ' · ' + s.hostname) : '' ]);
+				return E('div', {}, [ ipLink(s.address), s.hostname ? E('span', { 'style': 'color:var(--zfttr-muted);' }, [ ' · ' + s.hostname ]) : '' ]);
 			/* 没有管理地址：说明原因，再给局域网查找的结果 */
 			var pending = !s.mgmt_state || s.mgmt_state === 'provisioned' || s.mgmt_state === 'probing';
 			var why = !pending ? '' : !s.mgmt_mac ? '从光猫未上报 PON MAC' :
@@ -248,7 +248,7 @@ return view.extend({
 		var slRows = (mlSlaves || []).map(function(s) {
 			var name = (s.onu_id >= 0 ? ('#' + s.onu_id + ' ') : '') + (aliasBySn[s.sn] || s.sn || '-');
 			return E('tr', {}, [
-				E('td', {}, [ E('div', {}, name), E('div', { 'style': 'color:var(--zfttr-muted);font-size:12px;' }, s.model || '-') ]),
+				E('td', {}, [ E('div', {}, [ String(name) ]), E('div', { 'style': 'color:var(--zfttr-muted);font-size:12px;' }, [ String(s.model || '-') ]) ]),
 				E('td', {}, s.zwrt ? api.pill('ok', 'ZWRT') : (s.kind === 'stock' ? api.pill('muted', '原厂') : api.pill('muted', '未识别'))),
 				E('td', {}, s.online ? mgStateText(s) : api.pill('muted', '离线')),
 				E('td', {}, slaveAddr(s))

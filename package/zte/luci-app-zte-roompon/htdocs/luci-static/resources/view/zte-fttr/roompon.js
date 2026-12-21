@@ -127,7 +127,7 @@ function errText(err) {
 
 function preJson(obj) {
 	return E('pre', { 'style': 'max-height:28em;overflow:auto;white-space:pre-wrap;font-size:90%' },
-		JSON.stringify(obj, null, 2));
+		[ JSON.stringify(obj, null, 2) ]);
 }
 
 function viaText(via) {
@@ -564,13 +564,13 @@ return view.extend({
 					'click': function() { self.doForget(s, container); } }, '移除')
 			];
 			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td' }, [ E('strong', {}, s.DeviceType || '原厂从光猫'), E('br'), s.mac ]),
-				E('td', { 'class': 'td' }, s.SN || '-'),
-				E('td', { 'class': 'td' }, s.SoftwareVersion || '-'),
-				E('td', { 'class': 'td' }, s.ip || '-'),
-				E('td', { 'class': 'td' }, onu ?
+				E('td', { 'class': 'td' }, [ E('strong', {}, [ String(s.DeviceType || '原厂从光猫') ]), E('br'), String(s.mac || '') ]),
+				E('td', { 'class': 'td' }, [ String(s.SN || '-') ]),
+				E('td', { 'class': 'td' }, [ String(s.SoftwareVersion || '-') ]),
+				E('td', { 'class': 'td' }, [ String(s.ip || '-') ]),
+				E('td', { 'class': 'td' }, [ onu ?
 					('ONU ' + onu.onu_id + ' · ' + (onu.state || '') +
-					 (onu.distance_m ? ' · ' + Math.round(onu.distance_m) + ' m' : '')) : '-'),
+					 (onu.distance_m ? ' · ' + Math.round(onu.distance_m) + ' m' : '')) : '-' ]),
 				E('td', { 'class': 'td' }, [
 					badge(!!s.online, '在线', '离线'),
 					s.alarms_active ? [ ' ', badge(null, '', '', s.alarms_active + ' 告警') ] : '',

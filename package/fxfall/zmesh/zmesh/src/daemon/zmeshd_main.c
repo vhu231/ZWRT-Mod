@@ -606,8 +606,12 @@ static bool wsc_m1_admit(struct zmeshd_state *st, const uint8_t src_mac[6],
 		fprintf(stderr, "zmeshd: WSC M1 from unbound agent %s ignored, pairing window closed\n", ms);
 		return false;
 	}
-	if (enrolled_idx(st, al_mac) >= 0)
-		return true;
+	if (enrolled_idx(st, al_mac) >= 0) {
+		if (memcmp(src_mac, al_mac, 6U) == 0)
+			return true;
+		fprintf(stderr, "zmeshd: WSC M1 spoofed enrolled AL-MAC %s (src mismatch) ignored\n", ms);
+		return false;
+	}
 	if (st->trusted_count > 0U && bridge_port_of_mac(st->bridge, src_mac, port)) {
 		for (i = 0U; i < st->trusted_count; ++i) {
 			if (strcmp(port, st->trusted_ports[i]) == 0) {

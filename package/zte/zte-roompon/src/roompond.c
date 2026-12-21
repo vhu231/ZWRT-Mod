@@ -170,6 +170,7 @@ struct rp_slave {
 	bool registered;
 	bool online;
 	bool rejoin;		/* REPORT_CAP came: the next BR0 report registers anew */
+	bool in_out_next;	/* iterative drain guard for out_next() */
 	int out_fail;
 	struct list_head outq;
 	struct rp_out *active;
@@ -231,14 +232,18 @@ static struct uloop_timeout wanled_timer, poll_timer, ubus_retry, health_timer;
 static unsigned long stat_frames_in, stat_frames_bad, stat_out_ok, stat_out_fail;
 
 /* upgrade server (own design) */
+#define RP_UPG_MAX_CHILDREN	2
+
 static struct {
 	struct uloop_fd lfd;
+	int img_fd;
 	char path[256];
 	char token[33];
 	struct in_addr allow;
 	time_t expires;
 	off_t size;
-} upg = { .lfd = { .fd = -1 } };
+	struct uloop_process children[RP_UPG_MAX_CHILDREN];
+} upg = { .lfd = { .fd = -1 }, .img_fd = -1 };
 
 static void rp_log(int prio, const char *fmt, ...)
 	__attribute__((format(printf, 2, 3)));
@@ -659,14 +664,28 @@ static void out_start(struct rp_out *o)
 {
 	struct rp_slave *s = o->s;
 	struct sockaddr_in sa;
+	uint32_t iph;
+	uint8_t o0;
 	int fd, one = 1;
 
-	if (!s->ip.s_addr) {
+	iph = ntohl(s->ip.s_addr);
+	o0 = (uint8_t)(iph >> 24);
+	if (!s->ip.s_addr || o0 == 0 || o0 >= 224 ||
+	    (o0 == 127 && strcmp(cfg.listen_device, "lo") != 0)) {
 		out_done(o, false);
 		return;
 	}
 	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (fd < 0) {
+		out_done(o, false);
+		return;
+	}
+	if (cfg.listen_device[0] &&
+	    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, cfg.listen_device,
+		       (socklen_t)strlen(cfg.listen_device) + 1)) {
+		rp_log(LOG_WARNING, "outbound bind to %s: %s", cfg.listen_device,
+		       strerror(errno));
+		close(fd);
 		out_done(o, false);
 		return;
 	}
@@ -692,12 +711,16 @@ static void out_next(struct rp_slave *s)
 {
 	struct rp_out *o;
 
-	if (s->active || list_empty(&s->outq))
+	if (s->in_out_next)
 		return;
-	o = list_first_entry(&s->outq, struct rp_out, list);
-	list_del(&o->list);
-	s->active = o;
-	out_start(o);
+	s->in_out_next = true;
+	while (!s->active && !list_empty(&s->outq)) {
+		o = list_first_entry(&s->outq, struct rp_out, list);
+		list_del(&o->list);
+		s->active = o;
+		out_start(o);
+	}
+	s->in_out_next = false;
 }
 
 static uint16_t next_bin_seq(void)
@@ -1654,10 +1677,19 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 			if (mac && *mac)
 				read_mac_str(mac, s->mac_str, sizeof(s->mac_str));
 			touch_slave(s, peer, local);
-			if (br0 && inet_pton(AF_INET, br0, &s->ip) != 1)
-				s->ip = peer;
-			else if (!br0)
-				s->ip = peer;
+			if (br0 && *br0) {
+				struct in_addr claimed;
+
+				if (inet_pton(AF_INET, br0, &claimed) != 1 ||
+				    claimed.s_addr != peer.s_addr) {
+					rp_log(LOG_WARNING,
+					       "slave %s reported BR0_Address %s != TCP peer %s; using peer address",
+					       s->mac_str, br0,
+					       inet_ntop(AF_INET, &peer, ipbuf, sizeof(ipbuf)));
+				}
+			}
+			/* Always bind outbound target to the verified TCP peer IP. */
+			s->ip = peer;
 			copy = json_object_new_object();
 			json_object_object_foreach(p, k, val)
 				json_object_object_add(copy, k, json_object_get(val));
@@ -2362,7 +2394,17 @@ static void upg_stop(void)
 		close(upg.lfd.fd);
 		upg.lfd.fd = -1;
 	}
+	if (upg.img_fd >= 0) {
+		close(upg.img_fd);
+		upg.img_fd = -1;
+	}
 	upg.path[0] = '\0';
+}
+
+static void upg_child_cb(struct uloop_process *p, int ret)
+{
+	(void)ret;
+	p->pid = 0;
 }
 
 static void upg_serve(int fd, struct in_addr peer)
@@ -2370,7 +2412,7 @@ static void upg_serve(int fd, struct in_addr peer)
 	char req[1024], hdr[256], want[64];
 	ssize_t n;
 	size_t got = 0;
-	int img = -1;
+	off_t off = 0;
 	struct timeval tv = { .tv_sec = 5 };
 
 	/*
@@ -2394,8 +2436,7 @@ static void upg_serve(int fd, struct in_addr peer)
 		goto deny;
 	if (strncmp(req, want, strlen(want)) || time(NULL) > upg.expires)
 		goto deny;
-	img = open(upg.path, O_RDONLY | O_CLOEXEC);
-	if (img < 0)
+	if (upg.img_fd < 0)
 		goto deny;
 	n = snprintf(hdr, sizeof(hdr),
 		     "HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n"
@@ -2403,12 +2444,19 @@ static void upg_serve(int fd, struct in_addr peer)
 		     (long long)upg.size);
 	if (send(fd, hdr, (size_t)n, MSG_NOSIGNAL) != n)
 		goto out;
-	for (;;) {
+	while (off < upg.size) {
 		char buf[16384];
-		ssize_t r = read(img, buf, sizeof(buf)), w, o = 0;
+		size_t want_len = sizeof(buf);
+		ssize_t r, w, o = 0;
 
+		if ((off_t)want_len > upg.size - off)
+			want_len = (size_t)(upg.size - off);
+		do {
+			r = pread(upg.img_fd, buf, want_len, off);
+		} while (r < 0 && errno == EINTR);
 		if (r <= 0)
 			break;
+		off += r;
 		while (o < r) {
 			w = send(fd, buf + o, (size_t)(r - o), MSG_NOSIGNAL);
 			if (w <= 0)
@@ -2422,8 +2470,10 @@ deny:
 	if (send(fd, hdr, (size_t)n, MSG_NOSIGNAL) < 0)
 		goto out;
 out:
-	if (img >= 0)
-		close(img);
+	if (upg.img_fd >= 0) {
+		close(upg.img_fd);
+		upg.img_fd = -1;
+	}
 	close(fd);
 }
 
@@ -2431,7 +2481,9 @@ static void upg_accept_cb(struct uloop_fd *u, unsigned int events)
 {
 	struct sockaddr_in sa;
 	socklen_t sl = sizeof(sa);
+	struct uloop_process *slot = NULL;
 	pid_t pid;
+	size_t i;
 	int fd;
 
 	(void)events;
@@ -2443,11 +2495,33 @@ static void upg_accept_cb(struct uloop_fd *u, unsigned int events)
 		upg_stop();
 		return;
 	}
+	if (upg.allow.s_addr && sa.sin_addr.s_addr != upg.allow.s_addr) {
+		static const char r404[] =
+			"HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\n";
+
+		(void)send(fd, r404, sizeof(r404) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+		close(fd);
+		return;
+	}
+	for (i = 0; i < ARRAY_SIZE(upg.children); i++) {
+		if (upg.children[i].pid == 0) {
+			slot = &upg.children[i];
+			break;
+		}
+	}
+	if (!slot) {
+		static const char r503[] =
+			"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n\r\n";
+
+		(void)send(fd, r503, sizeof(r503) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+		close(fd);
+		return;
+	}
 	pid = fork();
 	if (pid == 0) {
 		struct rp_conn *c;
 
-		/* The child only streams the file: drop the daemon's sockets. */
+		/* The child only streams the verified fd: drop the daemon's sockets. */
 		if (listen_fd.fd >= 0)
 			close(listen_fd.fd);
 		close(upg.lfd.fd);
@@ -2457,8 +2531,12 @@ static void upg_accept_cb(struct uloop_fd *u, unsigned int events)
 		_exit(0);
 	}
 	close(fd);
-	if (pid > 0)
+	if (pid > 0) {
+		slot->pid = pid;
+		slot->cb = upg_child_cb;
+		uloop_process_add(slot);
 		rp_log(LOG_NOTICE, "serving upgrade image to %s", inet_ntoa(sa.sin_addr));
+	}
 }
 
 /*
@@ -2504,24 +2582,28 @@ static int upg_start(const char *path, struct in_addr allow, const char *model)
 	struct stat st;
 	uint8_t hdr[0x240];
 	unsigned char rnd[16];
-	int fd, one = 1, i;
+	int img_fd, fd, one = 1, i;
 	FILE *f;
 
-	if (stat(path, &st) || !S_ISREG(st.st_mode))
+	img_fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (img_fd < 0)
+		return errno == ELOOP ? -EINVAL : -ENOENT;
+	if (fstat(img_fd, &st) || !S_ISREG(st.st_mode)) {
+		close(img_fd);
 		return -ENOENT;
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return -ENOENT;
-	i = (int)read(fd, hdr, sizeof(hdr));
-	close(fd);
-	if (i != (int)sizeof(hdr) || rp_check_stock_image(hdr, sizeof(hdr), model))
+	}
+	i = (int)read(img_fd, hdr, sizeof(hdr));
+	if (i != (int)sizeof(hdr) || rp_check_stock_image(hdr, sizeof(hdr), model)) {
+		close(img_fd);
 		return -EINVAL;
+	}
 
 	upg_stop();
 	f = fopen("/dev/urandom", "r");
 	if (!f || fread(rnd, 1, sizeof(rnd), f) != sizeof(rnd)) {
 		if (f)
 			fclose(f);
+		close(img_fd);
 		return -EIO;
 	}
 	fclose(f);
@@ -2529,22 +2611,31 @@ static int upg_start(const char *path, struct in_addr allow, const char *model)
 		snprintf(upg.token + i * 2, 3, "%02x", rnd[i]);
 
 	fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (fd < 0)
+	if (fd < 0) {
+		close(img_fd);
 		return -EIO;
+	}
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	if (cfg.listen_device[0])
-		setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, cfg.listen_device,
-			   (socklen_t)strlen(cfg.listen_device) + 1);
+	if (cfg.listen_device[0] &&
+	    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, cfg.listen_device,
+		       (socklen_t)strlen(cfg.listen_device) + 1)) {
+		rp_log(LOG_ERR, "upgrade bind to %s: %s", cfg.listen_device, strerror(errno));
+		close(fd);
+		close(img_fd);
+		return -EIO;
+	}
 	memset(&sa, 0, sizeof(sa));
 	sa.sin_family = AF_INET;
 	sa.sin_port = htons((uint16_t)cfg.upgrade_port);
 	if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) || listen(fd, 4)) {
 		close(fd);
+		close(img_fd);
 		return -EADDRINUSE;
 	}
 	set_nonblock(fd);
 	upg.lfd.fd = fd;
 	upg.lfd.cb = upg_accept_cb;
+	upg.img_fd = img_fd;
 	uloop_fd_add(&upg.lfd, ULOOP_READ);
 	snprintf(upg.path, sizeof(upg.path), "%s", path);
 	upg.allow = allow;

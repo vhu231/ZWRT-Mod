@@ -228,12 +228,20 @@ static int zte_oem_on_rx_cmdu(const struct zmesh_mod_host_api *host,
 			break;
 		if (t == ZMESH_TLV_VENDOR_SPECIFIC && l >= ZTE_ACD_HDR_LEN &&
 		    memcmp(v, ZTE_OUI, 3U) == 0 && v[3] == ZTE_ACD_VER && v[5] <= 0x02U) {
-			size_t rlen = zte_acd_build_reply(host, v, l);
+			/* Gate ACD policy/MAC-allowlist disclosure to enrolled peers or open pairing */
+			bool allowed = host->pairing_open;
+			if (!allowed && host->find_node &&
+			    host->find_node(host->host_ctx, src_mac) != NULL &&
+			    !(host->is_node_unbound && host->is_node_unbound(host->host_ctx, src_mac)))
+				allowed = true;
+			if (allowed) {
+				size_t rlen = zte_acd_build_reply(host, v, l);
 
-			if (rlen > 0U)
-				(void)host->send_cmdu_frag(host->host_ctx, src_mac,
-							   ZMESH_CMDU_VENDOR_SPECIFIC, mid,
-							   0U, g_acd_tlvs, rlen);
+				if (rlen > 0U)
+					(void)host->send_cmdu_frag(host->host_ctx, src_mac,
+								   ZMESH_CMDU_VENDOR_SPECIFIC, mid,
+								   0U, g_acd_tlvs, rlen);
+			}
 		}
 		p += 3U + l;
 	}

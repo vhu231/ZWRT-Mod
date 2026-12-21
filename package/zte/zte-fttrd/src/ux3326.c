@@ -376,8 +376,10 @@ struct ux3326_cal_desc {
 	const char * const *rel_names;		/* inside the OEM JFFS2 partitions */
 };
 
+#define UX3326_CACHE_DIR "/var/run/zte-fttrd"
+
 static const char * const ux3326_local_cands[] = {
-	"/tmp/bob_ux3326.bin",
+	UX3326_CACHE_DIR "/bob_ux3326.bin",
 	"/etc/zte/bob_ux3326.bin",
 	"/lib/firmware/zte/bob_ux3326.bin",
 	"/tagparam/bob_ux3326.bin",
@@ -401,7 +403,7 @@ static const char * const ux3326_rel_names[] = {
  * are generic tables without a valid CRC and are never used here.
  */
 static const char * const ux3326s_local_cands[] = {
-	"/tmp/bob_ux3326s.bin",
+	UX3326_CACHE_DIR "/bob_ux3326s.bin",
 	"/etc/zte/bob_ux3326s.bin",
 	"/lib/firmware/zte/bob_ux3326s.bin",
 	"/tagparam/bob_ux3326s.bin",
@@ -419,8 +421,8 @@ static const char * const ux3326s_rel_names[] = {
 static const struct ux3326_cal_desc ux3326_cal = {
 	.tag = "ux3326",
 	.size = UX3326_CAL_SIZE,
-	.cache = "/tmp/bob_ux3326.bin",
-	.cache_tmp = "/tmp/bob_ux3326.bin.tmp",
+	.cache = UX3326_CACHE_DIR "/bob_ux3326.bin",
+	.cache_tmp = UX3326_CACHE_DIR "/bob_ux3326.bin.tmp",
 	.local_cands = ux3326_local_cands,
 	.rel_names = ux3326_rel_names,
 };
@@ -428,8 +430,8 @@ static const struct ux3326_cal_desc ux3326_cal = {
 static const struct ux3326_cal_desc ux3326s_cal = {
 	.tag = "ux3326s",
 	.size = UX3326S_CAL_SIZE,
-	.cache = "/tmp/bob_ux3326s.bin",
-	.cache_tmp = "/tmp/bob_ux3326s.bin.tmp",
+	.cache = UX3326_CACHE_DIR "/bob_ux3326s.bin",
+	.cache_tmp = UX3326_CACHE_DIR "/bob_ux3326s.bin.tmp",
 	.local_cands = ux3326s_local_cands,
 	.rel_names = ux3326s_rel_names,
 };
@@ -453,8 +455,12 @@ const char *ux3326_cal_file_name(const struct ux3326_ctx *b)
 static void ux3326_cache_cal_tmp(const struct ux3326_ctx *b,
 				 const struct ux3326_cal_desc *d)
 {
-	int cfd = open(d->cache_tmp,
-		       O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	int cfd;
+
+	(void)mkdir(UX3326_CACHE_DIR, 0700);
+	(void)chmod(UX3326_CACHE_DIR, 0700);
+	cfd = open(d->cache_tmp,
+		   O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 
 	if (cfd < 0)
 		return;
@@ -470,7 +476,7 @@ static void ux3326_cache_cal_tmp(const struct ux3326_ctx *b,
 static bool ux3326_try_read_blob(const char *path, struct ux3326_ctx *b, bool cache_tmp,
 				 const struct ux3326_cal_desc *d)
 {
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 
 	if (fd < 0)
 		return false;

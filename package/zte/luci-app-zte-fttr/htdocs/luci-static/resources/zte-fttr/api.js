@@ -212,7 +212,7 @@ function hwGuardHeldText(olt) {
 }
 
 function pill(tone, text) {
-	return E('span', { 'class': 'zfttr-pill zfttr-pill-' + tone }, text);
+	return E('span', { 'class': 'zfttr-pill zfttr-pill-' + tone }, [ String(text == null ? '' : text) ]);
 }
 
 /* Marker for levels zte-fttrd corrected from dBuW (30 dB high); raw levels in the tooltip */

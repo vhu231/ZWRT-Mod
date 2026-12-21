@@ -41,7 +41,26 @@ static int cap_send_cmdu_frag(void *host_ctx, const uint8_t dst_mac[6],
 }
 
 static const uint8_t PEER[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x99 };
+static const uint8_t STRANGER[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xAA };
+static struct zmesh_node_ir g_known_peer;
+static bool g_peer_unbound;
 static uint8_t g_acl[70][6];
+
+static struct zmesh_node_ir *cap_find_node(void *host_ctx, const uint8_t al_mac[6])
+{
+	(void)host_ctx;
+	if (memcmp(al_mac, PEER, 6U) == 0)
+		return &g_known_peer;
+	return NULL;
+}
+
+static bool cap_is_node_unbound(void *host_ctx, const uint8_t al_mac[6])
+{
+	(void)host_ctx;
+	if (memcmp(al_mac, PEER, 6U) == 0)
+		return g_peer_unbound;
+	return false;
+}
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -57,8 +76,11 @@ static uint32_t rd32(const uint8_t *p)
 static void setup(struct zmesh_mod_host_api *host)
 {
 	memset(host, 0, sizeof(*host));
+	g_peer_unbound = false;
 	(void)snprintf(host->ssid, sizeof(host->ssid), "home");
 	host->send_cmdu_frag = cap_send_cmdu_frag;
+	host->find_node = cap_find_node;
+	host->is_node_unbound = cap_is_node_unbound;
 	host->is_controller = true;
 	host->beacon_int_ms = 100U;
 	host->acl_macs = (const uint8_t (*)[6])g_acl;
@@ -265,11 +287,48 @@ static void test_acl_conf(void)
 	assert(entries == 64U);
 }
 
+static void test_acd_peer_gate(void)
+{
+	struct zmesh_mod_host_api host;
+	const struct zmesh_mod_desc *d = zmesh_mod_zte_oem_desc();
+	const uint8_t q[] = {
+		ZMESH_TLV_VENDOR_SPECIFIC, 0, 6,
+		0x00, 0x19, 0xC6, 0x01, 0x00, 0x02,
+		0, 0, 0
+	};
+
+	setup(&host);
+	host.acl_policy = 1U;
+	host.acl_mac_cnt = 1U;
+	memcpy(g_acl[0], "\x02\x11\x22\x33\x44\x55", 6U);
+
+	/* Unknown peer rejected while pairing is closed */
+	g_ntx = 0U;
+	assert(d->proto_ops->on_rx_cmdu(&host, STRANGER, ZMESH_CMDU_VENDOR_SPECIFIC,
+					0x5555U, ZMESH_1905_FLAG_LAST_FRAG, q, sizeof(q)) == 0);
+	assert(g_ntx == 0U);
+
+	/* Unbound peer rejected while pairing is closed */
+	g_peer_unbound = true;
+	g_ntx = 0U;
+	assert(d->proto_ops->on_rx_cmdu(&host, PEER, ZMESH_CMDU_VENDOR_SPECIFIC,
+					0x5556U, ZMESH_1905_FLAG_LAST_FRAG, q, sizeof(q)) == 0);
+	assert(g_ntx == 0U);
+
+	/* Pairing open permits onboarding query */
+	host.pairing_open = true;
+	g_ntx = 0U;
+	assert(d->proto_ops->on_rx_cmdu(&host, STRANGER, ZMESH_CMDU_VENDOR_SPECIFIC,
+					0x5557U, ZMESH_1905_FLAG_LAST_FRAG, q, sizeof(q)) == 0);
+	assert(g_ntx == 1U);
+}
+
 int main(void)
 {
 	test_basic_conf();
 	test_ssid_conf();
 	test_acl_conf();
+	test_acd_peer_gate();
 	printf("test_zte_oem_acd: all passed\n");
 	return 0;
 }
