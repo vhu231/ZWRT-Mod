@@ -621,7 +621,7 @@ static int zx201_urx_apply_rate(struct fttr_ctx *ctx, uint32_t id, uint32_t rate
 int zx201_olt_hw_init(struct fttr_ctx *ctx)
 {
 	uint32_t id = 0, link = 0, urx_init = 0, pon_pll = 0;
-	uint32_t id_after = 0, link_after = 0, rate = 0;
+	uint32_t id_after = 0, link_after = 0, rate = 0, opt_ctrl;
 
 	ctx->hw_ready = false;
 	if (ctx->periph_fd >= 0) {
@@ -679,11 +679,16 @@ int zx201_olt_hw_init(struct fttr_ctx *ctx)
 
 	/* opt_ctrl_cfg: stock non-TDM GPON has 0x08 (tdm_opt_sel=1, polarity bits
 	 * 0). 0x0b inverts the burst reset and RSSI polarity of the BOSA; it stays
-	 * for 'legacy' and for the native receiver, which was only tested with it.
+	 * for 'legacy'. Test build: the native receiver gets the stock value too,
+	 * urx_profile 'legacy' gives it 0x0b back to compare.
 	 */
+	opt_ctrl = zx201_urx_stock(ctx) ||
+		   (!ctx->urx_2x && ctx->cfg.urx_profile != FTTR_URX_LEGACY) ? 0x08U : 0x0bU;
+	if (!ctx->urx_2x)
+		fprintf(stderr, "zte-fttrd: native receiver, opt_ctrl_cfg=0x%02x\n", opt_ctrl);
 	if (zx201_write_checked(ctx, ZX201_REG_GIANT_FRAME_EN, 1U, id, "giant_frame_en") < 0 ||
-	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG, zx201_urx_stock(ctx) ? 0x08U : 0x0bU,
-				id, "opt_ctrl_cfg") < 0 ||
+	    zx201_write_checked(ctx, ZX201_REG_OPT_CTRL_CFG, opt_ctrl, id,
+				"opt_ctrl_cfg") < 0 ||
 	    zx201_write_checked(ctx, ZX201_REG_DTX_PSYNC_CFG, 0xb6ab31e0U, id, "psync_cfg") < 0)
 		goto fail_wedge;
 

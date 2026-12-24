@@ -748,8 +748,12 @@ static void test_receiver(void)
 	assert(regs[ZX201_REG_URX_BCDR_RSTCFG] == 0x0000142fU);
 	assert(regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
 	assert(regs[ZX201_REG_URX_PON_201] == 0x07fd07ffU);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x08U);
 	assert(ctx.dba_reason == FTTR_DBA_R_NATIVE && ctx.onus[0].t3_ranged == FTTR_T3_NATIVE);
 	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_AUTO, 0x20U) == 0x7720U);
+	/* 'legacy' changes nothing else for the native receiver */
+	assert(up_one(true, FTTR_URX_LEGACY, FTTR_DBA_AUTO, 0) == 0x7777U);
+	assert(regs[ZX201_REG_OPT_CTRL_CFG] == 0x0bU && regs[ZX201_REG_URX_PONRST] == 0x142ca637U);
 	/* Hardware DBA when asked for: its gap is smaller */
 	assert(up_one(true, FTTR_URX_AUTO, FTTR_DBA_HW, 0) == (0x7700U | FTTR_T3_RANGED_MAX_HW));
 
