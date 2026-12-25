@@ -197,6 +197,23 @@
 #define FTTR_MAX_RELOCKS_BRINGUP	5U
 #define FTTR_RELOCK_MS		300U
 /*
+ * Test option native_relock '1', 1.244G native receiver with the static map
+ * only: two windows in a row with a BIP error for every FTTR_NATIVE_BAD_BYTES
+ * granted to a slave, or every 16th of its bursts lost, restart the laser.
+ * By bytes, because the bursts of a single slave are twice as long as those of
+ * two: the figure is every 16th burst with two slaves in service, every 8th
+ * with one. That a restart cures such a slave is not shown.
+ * FTTR_NATIVE_RELOCKS at most until FTTR_NATIVE_CLEAN_SEC without such a
+ * window, or a fresh start of the laser.
+ */
+#define FTTR_NATIVE_WIN_SEC	10LL
+#define FTTR_NATIVE_WIN_MIN	1000U	/* bursts a window needs, 80000 are normal */
+#define FTTR_NATIVE_BAD_BYTES	(16U * ((19300U - 64U) / 2U - FTTR_BURST_GAP))
+#define FTTR_NATIVE_LOST_DIV	16U
+#define FTTR_NATIVE_BAD_WINS	2U
+#define FTTR_NATIVE_RELOCKS	3U
+#define FTTR_NATIVE_CLEAN_SEC	3600LL
+/*
  * A slave in O5 that hardly gets through: its OMCI runs time out, and requests
  * it does answer needed a repeat. With another slave in service the laser
  * stays on (zx201_relock()), so this one alone is deactivated and ranges
@@ -608,6 +625,10 @@ struct fttr_onu {
 	bool omci_mgmt_ok;	/* IP host port and filter created: switch it on */
 	uint16_t omci_iphost;	/* ME 134 */
 	uint16_t omci_mgmt_vid;	/* VID this provisioning run uses, 0 = none */
+	/* Test option omci_veip_only, for this run */
+	uint8_t omci_veip_want;	/* enum fttr_veip_mode asked for */
+	uint8_t omci_me171;	/* first OMCI result other than 0, or FTTR_OMCI_* */
+	uint8_t omci_me84;
 	/* ZWRT marker probe of this run; reset when the run starts */
 	bool omci_zwrt_done;	/* probe answered, refused or timed out */
 	bool omci_is_zwrt;
@@ -669,6 +690,14 @@ struct fttr_onu {
 	uint64_t stats_burst_det;
 	uint64_t stats_burst_lost;
 	uint64_t stats_bip;
+	/* zx201_watch_native(): what the counters gave since win_mono */
+	uint16_t grant_bytes;	/* upstream bytes per frame in the static map */
+	bool win_open;
+	int64_t win_mono;
+	uint32_t win_det;
+	uint32_t win_lost;
+	uint32_t win_bip;
+	uint8_t win_bad;	/* bad windows in a row */
 	/* Hardware DBA watchdog, this registration: when its OMCC T-CONT was
 	 * written (0 = not yet), whether it has shown life since then (a
 	 * counted burst, PLOAMu or OMCI) and when it last did
@@ -744,6 +773,8 @@ struct fttr_cfg {
 	bool keepalive_by_burst;	/* counted bursts refresh last_seen */
 	bool request_password;	/* Request_Password after ranging, reply logged and kept */
 	bool o5_burst_watchdog;	/* native: deactivate a silent ONU early (default on) */
+	bool native_relock;	/* test: zx201_watch_native(), default off */
+	uint8_t omci_veip_only;	/* test: enum fttr_veip_mode, default off */
 	bool onu_optical_fix;	/* correct ANI-G levels of vendors known to send dBuW (default on) */
 	uint8_t dba_mode;	/* enum fttr_dba_mode, read at start only */
 	/* hw DBA only. 0 = stock: assured 200000 B/s, max 1230/2460 Mb/s */
@@ -769,12 +800,23 @@ struct fttr_cfg {
 	uint8_t loid_pw[FTTR_LOID_PW_LEN];
 };
 
-/* Setup of the 2x receiver, see zx201_urx_apply_rate() */
+/* Setup of the receiver, see zx201_urx_apply_rate() and, for a native one,
+ * zx201_urx_apply_native()
+ */
 enum fttr_urx_profile {
 	FTTR_URX_AUTO = 0,	/* in cfg: legacy, stock with gpon_sym on; in effect: not a 2x receiver */
 	FTTR_URX_LEGACY,
 	FTTR_URX_STOCK,
 };
+
+/* zte_fttr.global.omci_veip_only, for stock slaves with a VEIP */
+enum fttr_veip_mode {
+	FTTR_VEIP_OFF = 0,	/* LAN ports and VEIP on the bridge */
+	FTTR_VEIP_ONLY,		/* no bridge ports for the LAN ports */
+	FTTR_VEIP_STOCK,	/* and the ME 171 and ME 84 of the stock master */
+};
+#define FTTR_OMCI_NOT_SENT	0xfeU	/* omci_me171, omci_me84 */
+#define FTTR_OMCI_NO_ANSWER	0xffU
 
 /* zte_fttr.global.drift_control */
 enum fttr_drift_mode {
@@ -904,6 +946,10 @@ struct fttr_ctx {
 	int64_t drift_step_mono;	/* last EqD step (or test nudge), seconds */
 	uint8_t drift_hold_ticks;
 	uint8_t urx_prof;	/* enum fttr_urx_profile, in effect */
+	bool urx_mixed;		/* native stock setup on top of another one, see zx201_native_save() */
+	uint8_t native_relocks;	/* zx201_watch_native(): restarts, one more once it gave up */
+	uint32_t native_relock_total;
+	int64_t native_bad_mono;	/* its last bad window */
 	uint8_t garbled_streak;	/* discovery rounds with only garbled SN answers */
 	uint8_t garbled_relights;	/* laser restarts for them since the last O5 */
 	uint32_t garbled_relight_total;
@@ -1083,6 +1129,8 @@ int zx201_urx_counters_read(struct fttr_ctx *ctx, uint32_t raw[ZX201_URX_CTR_REG
 uint32_t zx201_urx_ctr_reg(unsigned int i);
 const char *zx201_urx_ctr_name(unsigned int i);
 uint8_t zx201_t3_preranged(const struct fttr_ctx *ctx);
+const char *zx201_native_profile(const struct fttr_ctx *ctx);
+bool zx201_native_relock_active(const struct fttr_ctx *ctx);
 uint8_t zx201_t3_ranged(const struct fttr_ctx *ctx);
 const char *zx201_dba_reason_name(uint8_t reason);
 const char *zx201_dba_reg_name(unsigned int i);
@@ -1110,6 +1158,9 @@ void omci_olt_auth_start(struct fttr_ctx *ctx, struct fttr_onu *onu);
 bool omci_olt_provision_tick(struct fttr_ctx *ctx);
 int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu);
 void omci_olt_mgmt_changed(struct fttr_ctx *ctx);
+void omci_olt_veip_changed(struct fttr_ctx *ctx);
+uint8_t omci_olt_veip_mode(const struct fttr_onu *onu);
+const char *omci_olt_res_name(uint8_t res, char buf[16]);
 void omci_olt_onu_forget(struct fttr_onu *onu);
 void omci_olt_optical_apply(const struct fttr_ctx *ctx, struct fttr_onu *onu);
 const char *omci_olt_mgmt_state_name(const struct fttr_ctx *ctx, const struct fttr_onu *onu);

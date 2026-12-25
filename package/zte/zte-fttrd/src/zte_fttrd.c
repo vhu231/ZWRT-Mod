@@ -696,6 +696,9 @@ static void load_uci_config(struct fttr_ctx *ctx)
 	ctx->cfg.keepalive_by_burst = false;
 	ctx->cfg.request_password = false;
 	ctx->cfg.o5_burst_watchdog = true;
+	/* Test options (ZWRT-Mod#10): off */
+	ctx->cfg.native_relock = false;
+	ctx->cfg.omci_veip_only = FTTR_VEIP_OFF;
 	/* Not in a config kept from an older release: on */
 	ctx->cfg.onu_optical_fix = true;
 	/* No 'mgmt' section (a config kept from an older release): off */
@@ -761,6 +764,12 @@ static void load_uci_config(struct fttr_ctx *ctx)
 					ctx->cfg.request_password = atoi(v) != 0;
 				if ((v = uci_lookup_option_string(u, s, "o5_burst_watchdog")))
 					ctx->cfg.o5_burst_watchdog = atoi(v) != 0;
+				if ((v = uci_lookup_option_string(u, s, "native_relock")))
+					ctx->cfg.native_relock = strcmp(v, "1") == 0;
+				if ((v = uci_lookup_option_string(u, s, "omci_veip_only")))
+					ctx->cfg.omci_veip_only = strcmp(v, "1") == 0 ? FTTR_VEIP_ONLY :
+								  strcmp(v, "2") == 0 ? FTTR_VEIP_STOCK :
+								  FTTR_VEIP_OFF;
 				if ((v = uci_lookup_option_string(u, s, "onu_optical_fix")))
 					ctx->cfg.onu_optical_fix = atoi(v) != 0;
 				if ((v = uci_lookup_option_string(u, s, "drift_control_interval"))) {
@@ -1057,6 +1066,11 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_u32(&b, "bip_errors", g_ctx.bip_watch_total);
 	blobmsg_add_u32(&b, "bip_last_delta", g_ctx.bip_watch_last_delta);
 	blobmsg_add_u32(&b, "relocks", g_ctx.relocks);
+	/* Laser restarts of native_relock since the daemon started */
+	blobmsg_add_string(&b, "native_relock", !g_ctx.cfg.native_relock ? "off" :
+			   g_ctx.hw_ready && zx201_native_relock_active(&g_ctx) ? "on" : "inactive");
+	blobmsg_add_u32(&b, "native_relocks", g_ctx.native_relock_total);
+	blobmsg_add_u32(&b, "omci_veip_only", g_ctx.cfg.omci_veip_only);
 	blobmsg_add_u32(&b, "garbled_relights", g_ctx.garbled_relight_total);
 	blobmsg_add_string(&b, "drift_control",
 			   g_ctx.hw_ready && !g_ctx.urx_ind_ok ? "unavailable" :
@@ -1065,6 +1079,8 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 	blobmsg_add_string(&b, "urx_profile", !g_ctx.hw_ready ? "none" :
 			   !g_ctx.urx_2x ? "native" :
 			   g_ctx.urx_prof == FTTR_URX_STOCK ? "stock" : "legacy");
+	if (g_ctx.hw_ready && !g_ctx.urx_2x)
+		blobmsg_add_string(&b, "urx_native_profile", zx201_native_profile(&g_ctx));
 	/* Symmetric slaves (experimental): what runs, not what is configured */
 	blobmsg_add_string(&b, "gpon_sym", g_ctx.sym ? "on" :
 			   g_ctx.hw_ready && !g_ctx.urx_2x ? "unsupported" : "off");
@@ -1233,6 +1249,14 @@ static int ubus_fttr_status(struct ubus_context *ctx, struct ubus_object *obj,
 			}
 		}
 		blobmsg_add_string(&b, "mgmt_state", omci_olt_mgmt_state_name(&g_ctx, o));
+		/* Service model of its last run, see omci_veip_only */
+		if (o->state == ONU_STATE_OMCI_SYNCED) {
+			char res[16];
+
+			blobmsg_add_u32(&b, "omci_veip_mode", omci_olt_veip_mode(o));
+			blobmsg_add_string(&b, "omci_me171", omci_olt_res_name(o->omci_me171, res));
+			blobmsg_add_string(&b, "omci_me84", omci_olt_res_name(o->omci_me84, res));
+		}
 		blobmsg_add_string(&b, "mc_gem_0fff",
 				   o->omci_mcgem == FTTR_MCGEM_OK ? "ok" :
 				   o->omci_mcgem == FTTR_MCGEM_MISSING ? "missing" : "unknown");
@@ -1411,7 +1435,7 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 	static struct blob_buf b;
 	struct fttr_cfg old = g_ctx.cfg;
 	bool restart;
-	bool mgmt_changed;
+	bool mgmt_changed, veip_changed;
 
 	(void)obj;
 	(void)method;
@@ -1432,6 +1456,7 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 		zx201_olt_auth_policy_changed(&g_ctx);
 	mgmt_changed = old.mgmt_enabled != g_ctx.cfg.mgmt_enabled ||
 		       old.mgmt_vid != g_ctx.cfg.mgmt_vid;
+	veip_changed = old.omci_veip_only != g_ctx.cfg.omci_veip_only;
 	fttr_secure_zero(&old, sizeof(old));
 	fttr_up_hw_guard_reset(&g_ctx);
 	g_ctx.idle_ticks = 0;
@@ -1448,6 +1473,8 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 	/* Provisioned slaves get the new management VLAN MEs (MIB reset) */
 	if (mgmt_changed && g_ctx.hw_ready && g_ctx.cfg.enabled)
 		omci_olt_mgmt_changed(&g_ctx);
+	if (veip_changed && g_ctx.hw_ready && g_ctx.cfg.enabled)
+		omci_olt_veip_changed(&g_ctx);
 	/* The new config decides what a UX3326S back from an I2C fault does */
 	if (g_ctx.bosa.i2c_fault)
 		g_ctx.bosa.i2c_fault_lit = g_ctx.cfg.enabled;
