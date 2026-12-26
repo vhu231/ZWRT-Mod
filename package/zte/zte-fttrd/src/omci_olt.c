@@ -818,6 +818,7 @@ int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	onu->prov_failed = false;
 	onu->mib_counts = false;
 	onu->audit_bp = false;
+	onu->audit_pm = false;
 	omci_diag_stop(ctx, onu);
 	onu->sync_have = false;
 	/* omci_mcgem stays until this run reaches GEM 0x0fff */
@@ -1393,7 +1394,7 @@ static bool omci_audit_in_flight(const struct fttr_onu *onu)
 static void omci_diag_send(struct fttr_ctx *ctx)
 {
 	struct fttr_diag *d = &ctx->diag;
-	const struct fttr_onu *onu = &ctx->onus[d->onu_id];
+	struct fttr_onu *onu = &ctx->onus[d->onu_id];
 	const struct fttr_diag_step *s = &d->step[d->cur];
 	const int64_t now = fttr_mono_ms();
 	uint8_t c[32] = { 0 };
@@ -1409,6 +1410,8 @@ static void omci_diag_send(struct fttr_ctx *ctx)
 	put16(&c[0], s->mask);
 	d->sent++;
 	d->sent_ms = now;
+	/* It counts in the MIB data sync, which hides a 0 from a lost MIB */
+	onu->audit_pm |= s->type == OMCI_ACT_CREATE || s->type == OMCI_ACT_DELETE;
 	(void)omci_send_tid(ctx, onu->omci_gem, d->tid, s->type, s->me, s->inst, c);
 }
 
@@ -1740,9 +1743,9 @@ static void omci_sync_note(struct fttr_onu *onu, uint8_t sync)
 /*
  * MIB data sync 0 may mean that the slave lost its service model, for example
  * because its OMCI stack restarted while the PLOAM state stayed O5. It is no
- * proof: a G1612 (V1.0.6P2T7) counts, but goes back to 0 with its service in
- * place, for one after a Set of a bridge port. So the slave is asked for the GEM
- * port of its data GEM and for the bridge port behind it, and provisioned again
+ * proof: a G1612 (V1.0.6P2T7) counts, but goes back to 0 while it still answers
+ * for its data GEM, for one after a Set of a bridge port. So the slave is asked
+ * for the GEM port and for the bridge port behind it, and provisioned again
  * only if one of them is missing or another one. The stock master does not look
  * at the counter of a slave in service at all.
  */
@@ -1779,7 +1782,7 @@ static void omci_audit_log(struct fttr_onu *onu, uint8_t outcome, unsigned int n
 	char s[128] = "";
 	size_t len = 0;
 
-	if (onu->audit_logged & outcome)
+	if (onu->audit_sync || onu->audit_logged & outcome)
 		return;
 	onu->audit_logged |= outcome;
 	for (unsigned int i = 0; i < n; i++) {
@@ -1808,10 +1811,12 @@ static void omci_audit(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t sync)
 		/* Not the slave's own count if it is what we have written */
 		if (sync != onu->omci_sync_set)
 			onu->mib_counts = true;
-		return;
+		if (!onu->audit_pm)
+			return;
 	}
 	if (omci_diag_in_flight(ctx, onu))
 		return;
+	onu->audit_sync = sync;
 	if (onu->audit_step && ++onu->audit_lost >= 3U) {
 		onu->audit_lost = 0U;
 		omci_audit_log(onu, OMCI_AUDIT_SILENT, 0, "asked for its service objects without an answer");
@@ -1868,6 +1873,7 @@ static void omci_audit_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 			omci_audit_send(ctx, onu, 2U);
 		return;
 	}
+	onu->audit_pm = false;
 	for (unsigned int i = 0; i < step; i++)
 		there &= onu->audit_c[i][0] == 0U &&
 			 (get16(&onu->audit_c[i][1]) & omci_audit_obj[i].mask);

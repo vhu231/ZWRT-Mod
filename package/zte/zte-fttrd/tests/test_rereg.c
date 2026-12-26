@@ -2039,6 +2039,22 @@ static void test_omci_pm(void)
 		run(120, false);
 		assert(sl[0].resets == 1U && o->pm_have == 3U);
 
+		/* It lost its MIB just before our Create or Delete made it count */
+		for (int en = 0; en < 2; en++) {
+			const unsigned int n = sl[0].resets;
+
+			lose_mib(&sl[0]);
+			o->pm_have = 0;
+			sl[0].sync = 1;
+			assert(!omci_olt_diag_pm(&ctx, 0, en) && diag_wait(5));
+			run(8, false);
+			assert(sl[0].resets == n + 1U);
+			run(20, false);
+			assert(o->state == ONU_STATE_OMCI_SYNCED && !o->audit_pm && sl[0].resets == n + 1U);
+		}
+		sl[0].resets = 1;
+		assert(!omci_olt_diag_pm(&ctx, 0, 1) && diag_wait(5) && o->pm_have == 3U);
+
 		/* The next run takes them away */
 		o->state = ONU_STATE_O5_OPERATION;
 		assert(!omci_olt_provision_onu(&ctx, o));

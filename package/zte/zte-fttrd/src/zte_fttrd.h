@@ -627,6 +627,8 @@ struct fttr_onu {
 	/* Asked for its service objects, because the counter is 0 */
 	uint8_t audit_step;	/* 1: ME 268, 2: ME 47, 0: no answer awaited */
 	bool audit_bp;		/* it took the bridge port of the data GEM */
+	bool audit_pm;		/* omci_pm moved the counter: ask whatever it is */
+	uint8_t audit_sync;	/* the counter when it was asked */
 	uint8_t audit_lost;	/* unanswered in a row */
 	uint8_t audit_runs;	/* provisioned again in a row */
 	uint8_t audit_logged;	/* outcomes in the log, OMCI_AUDIT_* */
