@@ -5431,6 +5431,13 @@ static void node_radios(struct rp_slave *s, struct zmesh_node_ir *nd)
 		nd->tx_status[0] = '\0';
 }
 
+/* Radio settings from the node page: MF or ZSCP, behind allow_mf_set */
+static bool radio_settable(struct rp_slave *s)
+{
+	return cfg.allow_mf_set && (slave_supports(s, RP_EV_MF_CMDREQ) ||
+				    slave_supports(s, RP_EV_ZSCP_OPEREQ));
+}
+
 static void node_annotate(const struct zmesh_mod_host_api *host, struct rp_slave *s,
 			  struct zmesh_node_ir *nd)
 {
@@ -5458,7 +5465,7 @@ static void node_annotate(const struct zmesh_mod_host_api *host, struct rp_slave
 	 * its confirm and image checks), not the node actions: only the radio
 	 * override is offered here, and only with allow_mf_set.
 	 */
-	if (slave_supports(s, RP_EV_MF_CMDREQ) && cfg.allow_mf_set)
+	if (radio_settable(s))
 		nd->caps_mask |= ZMESH_CAP_RADIO_OVERRIDE;
 	else
 		nd->caps_mask &= (uint16_t)~ZMESH_CAP_RADIO_OVERRIDE;
@@ -5651,19 +5658,21 @@ static zmesh_err_t radio_width(struct rp_slave *s, const struct zmesh_action_ir 
 
 /*
  * RADIO_CFG / TXPOWER from the node page into MF SET_FU_RADIO_INFO (ZSCP
- * when MF fails), only with allow_mf_set (as the set_radio call). Only the
- * given fields (act->set) are sent: the slave leaves the others alone. ZMESH_OK
- * means sent; the answer goes to the log and the node's tx_status.
+ * when MF fails or the slave has no MF, as a G1612-C), only with allow_mf_set
+ * (as the set_radio call). Only the given fields (act->set) are sent: the slave
+ * leaves the others alone. ZMESH_OK means sent; the answer goes to the log and
+ * the node's tx_status.
  */
 static zmesh_err_t radio_action(struct rp_slave *s, const struct zmesh_action_ir *act)
 {
-	const char *kv[2 * 16], *err = "nothing to set", *zerr, *w;
-	json_object *p, *cur = NULL;
+	const char *kv[2 * 16], *err = "nothing to set", *zerr = NULL, *w;
+	json_object *p, *z = NULL, *cur = NULL;
+	bool mf = use_mf(s, &r_set_radio);
 	zmesh_err_t rc;
 	struct rp_mf *m;
 	long ch = 0;
 
-	if (!cfg.allow_mf_set || !s->registered || !slave_supports(s, RP_EV_MF_CMDREQ))
+	if (!s->registered || !radio_settable(s))
 		return ZMESH_ERR_UNSUPPORTED;
 	/* one radio per band, no 6G */
 	if (act->band > 1 || act->subband || !act->set)
@@ -5698,21 +5707,33 @@ static zmesh_err_t radio_action(struct rp_slave *s, const struct zmesh_action_ir
 	    (json_object_object_length(p) < 2 ||
 	     rp_mf_check("SET_FU_RADIO_INFO", kv, obj_kv(p, kv, 16), 8, &err)))
 		rc = ZMESH_ERR_INVAL;
+	if (rc == ZMESH_OK) {
+		z = radio_zkv(p, &zerr);
+		if (!mf && !z) {
+			err = zerr;
+			rc = ZMESH_ERR_INVAL;
+		}
+	}
 	if (rc != ZMESH_OK) {
 		rp_log(LOG_WARNING, "%s radio setting for slave %s not sent: %s",
 		       radio_types[act->band], s->mac_str, err);
 		json_object_put(p);
 		return rc;
 	}
-	m = req_new(s, CH_MF, r_set_radio.mf);
+	m = req_new(s, mf ? CH_MF : CH_ZSCP, mf ? r_set_radio.mf : r_set_radio.zscp);
 	if (!m) {
 		json_object_put(p);
+		if (z)
+			json_object_put(z);
 		return ZMESH_ERR_NOMEM;
 	}
-	m->mfp = p;
+	if (mf)
+		m->mfp = p;
+	else
+		json_object_put(p);
 	m->is_set = true;
-	m->zkv = radio_zkv(p, &zerr);
-	if (m->zkv)
+	m->zkv = z;
+	if (mf && z)
 		snprintf(m->zcmd, sizeof(m->zcmd), "%s", r_set_radio.zscp);
 	rp_log(LOG_NOTICE, "radio setting to %s from the node page (the slave saves to flash)",
 	       s->mac_str);

@@ -593,7 +593,7 @@ static void t_station_event(void)
  * ZSCP (17) as the G1615 does (fake values). set_st: Status of an MF radio
  * setting, "" = it does not answer.
  */
-static const char *radio_js, *sta_js, *set_st;
+static const char *radio_js, *sta_js, *set_st, *zset_st = "0";
 static char sent_mf[1024], sent_zscp[1024];	/* the last radio setting */
 static int n_mf_set, n_zscp_set, n_radio_get;
 
@@ -628,8 +628,9 @@ static void slave_answer(uint32_t ev, const char *js)
 			snprintf(sent_zscp, sizeof(sent_zscp), "%.1000s", js);
 		}
 		snprintf(a, sizeof(a), "{\"id\":\"%s\",\"errCode\":\"0\",\"result\":{\"FSUList\":"
-			 "{\"radioinfo\":%s},\"Status\":\"0\",\"CmdType\":\"%s\",\"SequenceId\":\"%s\"}}",
-			 field(js, "id", id, sizeof(id)), set ? "[]" : radio_js, cmd, seq);
+			 "{\"radioinfo\":%s},\"Status\":\"%s\",\"CmdType\":\"%s\",\"SequenceId\":\"%s\"}}",
+			 field(js, "id", id, sizeof(id)), set ? "[]" : radio_js,
+			 set ? zset_st : "0", cmd, seq);
 		post_event(16, a);
 		return;
 	}
@@ -737,9 +738,14 @@ static void t_radio(int sfd)
 		"{\"rpcMethod\":\"Post\",\"parameter\":{\"CmdType\":\"ROOMPON_SLAVE_REPORT_CAP\","
 		"\"MAC\":\"00:11:22:33:44:aa\",\"SlaveApiCapInStr\":[\"ID_FTTR_ZSCP_OPEREQ_M_TO_S\","
 		"\"ID_FTTR_MF_CMDREQ_M_TO_S\"],\"BinaryCmptlist\":[]}}";
+	/* as a G1612-C: ZSCP, no MF */
+	static const char capzo[] =
+		"{\"rpcMethod\":\"Post\",\"parameter\":{\"CmdType\":\"ROOMPON_SLAVE_REPORT_CAP\","
+		"\"MAC\":\"00:11:22:33:44:aa\",\"SlaveApiCapInStr\":[\"ID_FTTR_ZSCP_OPEREQ_M_TO_S\"],"
+		"\"BinaryCmptlist\":[]}}";
 	struct zmesh_action_ir act;
 	struct zmesh_radio_ir *r;
-	int n;
+	int n, z;
 
 	host.update_client = h_update;
 	radio_js = RADIO24 RADIO("1", "48", "true", "Auto20M40M80M160M", "4", "60");
@@ -900,6 +906,40 @@ static void t_radio(int sfd)
 	CHECK(n_zscp_set == n + 1 && sent_has(sent_mf, "FrequencyWidth", "Auto20M40M80M160M") &&
 	      sent_has(sent_zscp, "FrequencyWidth", "160M") && sent_has(sent_zscp, "Channel", "36"));
 	CHECK(!nodes[0].tx_status[0]);
+
+	/* no MF: the node page offers the radios too, straight over ZSCP */
+	set_st = "0";
+	CHECK(post(capzo) == 0 && post(BR0) == 0);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	CHECK(nodes[0].caps_mask & ZMESH_CAP_RADIO_OVERRIDE);
+	n = n_mf_set;
+	z = n_zscp_set;
+	sent_zscp[0] = '\0';
+	CHECK(radio_set(ZMESH_SET_HTMODE | ZMESH_SET_CHANNEL, 36, "HE80") == ZMESH_OK);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	CHECK(!strcmp(nodes[0].tx_status, "radio_pending"));
+	serve(sfd, 5000, &n_zscp_set);
+	CHECK(n_mf_set == n && n_zscp_set == z + 1 && sent_has(sent_zscp, "Channel", "36") &&
+	      sent_has(sent_zscp, "FrequencyWidth", "80M") && !strstr(sent_zscp, "Enable"));
+	CHECK(!nodes[0].tx_status[0]);
+	/* refused by the slave: shown as failed */
+	zset_st = "-3";
+	CHECK(radio_set(ZMESH_SET_POWER_LEVEL, 0, "") == ZMESH_OK);
+	serve(sfd, 5000, &n_zscp_set);
+	CHECK(n_zscp_set == z + 2 && sent_has(sent_zscp, "TransmitPower", "80") &&
+	      !strcmp(nodes[0].tx_status, "radio_failed"));
+	zset_st = "0";
+	/* what ZSCP does not take is refused here */
+	CHECK(radio_set(ZMESH_SET_CHANNEL, 100, "") == ZMESH_ERR_INVAL);
+	serve(sfd, 300, NULL);
+	CHECK(n_mf_set == n && n_zscp_set == z + 2);
+	/* and nothing without allow_mf_set */
+	write_conf(CONF(""));
+	pump(50);
+	CHECK(post(capzo) == 0 && post(BR0) == 0);
+	zte_roompon_tick(&host, nodes, n_nodes);
+	CHECK(!(nodes[0].caps_mask & ZMESH_CAP_RADIO_OVERRIDE));
+	CHECK(radio_set(ZMESH_SET_CHANNEL, 36, "") == ZMESH_ERR_UNSUPPORTED);
 	host.update_client = NULL;
 	set_st = "0";
 	CHECK(post_sta_event("{\"StaList\":[{\"Mac\":\"a1:a2:a3:a4:a5:c1\",\"Active\":\"0\"},"
