@@ -16,7 +16,7 @@ routing, and indirect flowtable / WAN vport ownership.
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
-@@ -1680,6 +1681,7 @@
+@@ -1682,6 +1683,7 @@
  void zx279133_shutdown(struct zx279133_eth *eth);
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);

@@ -1042,7 +1042,7 @@ Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
  	u32 ppu_firmware_crc32;
  	bool vid_key_active;
  	bool ppu_version_valid;
-@@ -1584,6 +1587,7 @@
+@@ -1586,6 +1589,7 @@
  void zx279133_flow_offload_flush(struct zx279133_eth *eth);
  int zx279133_flow_offload_reset(struct zx279133_eth *eth);
  bool zx279133_flow_offload_active(struct zx279133_eth *eth);

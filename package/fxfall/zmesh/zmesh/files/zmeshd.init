@@ -119,7 +119,7 @@ generate_json_config() {
 	local roam_hysteresis roam_auto_steer roam_force fast_roam_offload
 	local wps_gate_1905 fttr_auto_enroll
 	local ssid_5g psk_5g enc_5g ssid_5gh psk_5gh enc_5gh
-	local essid_suffix hidden wifi5_compat beacon_interval zte_acd
+	local essid_suffix hidden wifi5_compat beacon_interval zte_acd arch_mode local_model
 	local guest_enabled guest_ssid guest_key iot_enabled iot_ssid iot_key acl_mode
 	local fttr_master
 	local backhaul_policy backhaul_channel mesh_id mesh_key
@@ -186,6 +186,8 @@ generate_json_config() {
 	config_get_bool wifi5_compat global wifi5_compat 0
 	# Stock ZTE agents: M2 Manufacturer = theirs, so they run ACD queries
 	config_get_bool zte_acd global zte_acd 0
+	config_get arch_mode global arch_mode 'zmesh_hybrid'
+	local_model="$(tr -d '\r\n' < /tmp/sysinfo/model 2>/dev/null || true)"
 	config_get beacon_interval global beacon_interval '100'
 	case "$beacon_interval" in ''|*[!0-9]*) beacon_interval=100 ;; esac
 	config_get_bool guest_enabled global guest_enabled 0
@@ -309,6 +311,8 @@ generate_json_config() {
   "hidden": $hidden,
   "wifi5_compat": $wifi5_compat,
   "zte_acd": $zte_acd,
+  "arch_mode": "$(json_escape "$arch_mode")",
+  "local_model": "$(json_escape "$local_model")",
   "beacon_interval": $beacon_interval,
   "guest_ssid": "$(json_escape "$guest_ssid")",
   "guest_key": "$(json_escape "$guest_key")",

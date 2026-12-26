@@ -2,6 +2,11 @@
 #include "sqm_ctl_internal.h"
 #include <signal.h>
 
+/* When non-NULL, cmd_status_json() writes the status document into
+ * this stream instead of stdout.  sqm_status_sync_alerts() uses it to
+ * refresh alert history without printing a status document. */
+FILE *g_sqm_status_out;
+
 static bool parse_mask_str_strict(const char *s, uint8_t *out)
 {
 	char *end = NULL;
@@ -525,10 +530,42 @@ int cmd_status_json(void)
 			      (unsigned int)q_val,
 			      (unsigned int)hits[i].hits);
 	}
-	zc_buf_puts(&jb, "],\"rule_hits\":[]}\n");
+	zc_buf_puts(&jb, "],\"rule_hits\":[],\"warnings\":[");
+	const char *warn_list[8];
+	size_t nwarn = 0;
+	{
+		bool first_warn = true;
+
+#define SQM_STATUS_WARN(txt) do { \
+		if (nwarn < 8U) \
+			warn_list[nwarn++] = (txt); \
+		if (!first_warn) \
+			zc_buf_puts(&jb, ","); \
+		first_warn = false; \
+		zc_buf_json_str(&jb, (txt)); \
+	} while (0)
+		if (!avail)
+			SQM_STATUS_WARN("NPU QoS 控制不可用，SQM 配置不会生效");
+		if (en_oaf_db && !dbi.present)
+			SQM_STATUS_WARN("外部规则库 oaf.db 未安装，应用识别回退为端口/协议分类");
+		if (snap && snap->cap_buckets_max > 0U) {
+			uint32_t capmax = snap->cap_buckets_max;
+			uint32_t used = snap->cap_buckets;
+			if ((uint64_t)used * 5ULL >= (uint64_t)capmax * 4ULL) {
+				static char cap_warn[128];
+				snprintf(cap_warn, sizeof(cap_warn),
+					 "硬件流控桶已使用 %u/%u（≥80%%），请清理临时限速或规划扩容",
+					 (unsigned int)used, (unsigned int)capmax);
+				SQM_STATUS_WARN(cap_warn);
+			}
+		}
+#undef SQM_STATUS_WARN
+	}
+	zc_buf_puts(&jb, "]}\n");
+	(void)sqm_alerts_sync(warn_list, nwarn);
 
 	if (!jb.oom && jb.data)
-		fputs(jb.data, stdout);
+		fputs(jb.data, g_sqm_status_out ? g_sqm_status_out : stdout);
 
 	if (have_uci)
 		zc_uci_free(&uci_doc);
@@ -1214,3 +1251,15 @@ int cmd_mac_snap_json(int argc, char **argv)
 	return 0;
 }
 
+int sqm_status_sync_alerts(void)
+{
+	FILE *fp = fopen("/dev/null", "w");
+	if (!fp)
+		return 1;
+	FILE *prev = g_sqm_status_out;
+	g_sqm_status_out = fp;
+	int rc = cmd_status_json();
+	g_sqm_status_out = prev;
+	fclose(fp);
+	return rc;
+}

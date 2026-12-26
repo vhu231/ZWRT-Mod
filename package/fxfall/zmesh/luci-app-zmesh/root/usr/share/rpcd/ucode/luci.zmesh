@@ -2208,6 +2208,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 		}
 	}
 
+	const reclaimed_ctrl = {};
+
 	for (let r in (raw_nodes || [])) {
 		const am = lc(trim('' + (r.al_mac || r.node_id || '')));
 		if (!valid_mac(am) || am == ctrl_mac)
@@ -2230,6 +2232,23 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			const cm_mac = lc(trim('' + (rc.mac || '')));
 			if (!valid_mac(cm_mac) || mesh_macs[cm_mac] || ctrl_wifi_macs[cm_mac])
 				continue;
+			/* Cross-check controller bridge FDB: reject remote claims whose
+			 * MAC is observed on a different controller bridge port than this
+			 * node's backhaul port (e.g. TP-Link hosts_info leaking controller
+			 * direct-wired LAN clients). Preserve ip/hostname for Pass 2 so
+			 * static clients without DHCP/ARP leases are not dropped. */
+			const wfp = fdb_map[cm_mac] || '';
+			if (length(wfp) > 0 && length(bh_port) > 0 && bh_port != 'br-lan' &&
+			    (is_wireless_bridge_port(bh_port) ? !is_wireless_bridge_port(wfp) : (wfp != bh_port))) {
+				if (!is_wireless_bridge_port(wfp)) {
+					const prev_rc = reclaimed_ctrl[cm_mac] || {};
+					reclaimed_ctrl[cm_mac] = {
+						ip: prev_rc.ip || rc.ip || '',
+						hostname: prev_rc.hostname || rc.hostname || ''
+					};
+				}
+				continue;
+			}
 			known_macs[cm_mac] = true;
 			const cm = client_meta[cm_mac] || {};
 			let ct = lc(trim('' + (rc.conn_type || '')));
@@ -2279,7 +2298,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 	for (let mac, port in fdb_map) {
 		if (is_wireless_bridge_port(port) || mesh_macs[mac] || known_macs[mac])
 			continue;
-		if (!net_maps.ip_by_mac[mac] && !net_maps.arp_alive[mac])
+		const rc_fb = reclaimed_ctrl[mac];
+		if (!net_maps.ip_by_mac[mac] && !net_maps.arp_alive[mac] && !rc_fb)
 			continue;
 		known_macs[mac] = true;
 		const cm = client_meta[mac] || {};
@@ -2287,8 +2307,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 		const is_shared = (port_node_count[port] || 0) > 0;
 		push(ctrl_clients, {
 			mac: mac,
-			ip: net_maps.ip_by_mac[mac] || '',
-			hostname: net_maps.host_by_mac[mac] || '',
+			ip: net_maps.ip_by_mac[mac] || (rc_fb ? rc_fb.ip : '') || '',
+			hostname: net_maps.host_by_mac[mac] || (rc_fb ? rc_fb.hostname : '') || '',
 			alias: cm.alias || '',
 			pinned_node: cm.pinned_node || '',
 			pinned_band: cm.pinned_band || '',

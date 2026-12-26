@@ -55,7 +55,37 @@ zwrt-ppu-selftest --toggle-test   # 单独执行 NPU-SQM (zfp-sqm) 运行期动�
 
 ---
 
-## 三、提交 Issue 必附一键采集命令与隐私脱敏红线
+## 三、LuCI / rpcd 运行态故障：`RPCError ... luci/getFeatures ... -32000: Object not found`
+
+页面出现 `RPC call to luci/getFeatures failed with error -32000: Object not found`，通常不是 LuCI 前端或主题损坏，而是后端 `rpcd` 没有向 `ubus` 注册 `luci` 对象，或 `rpcd` 已退出并陷入 procd crash loop。按以下顺序检查：
+
+```bash
+ps w | grep '[r]pcd'                 # 应只有一条由 procd 托管的 /sbin/rpcd 实例
+ubus list | grep '^luci'             # 应包含 luci、luci-rpc 及已安装插件对象
+logread | grep -E 'procd.*rpcd|rpcd' | tail -n 50
+ubus call luci getFeatures           # 正常返回 features JSON
+```
+
+若 `ps` 中出现多个 `/sbin/rpcd`，先清理手动启动的实例，再由 procd 重启托管实例：
+
+```bash
+/etc/init.d/rpcd stop
+killall rpcd 2>/dev/null             # 清理残留的手动实例
+/etc/init.d/rpcd start
+sleep 1
+ps w | grep '[r]pcd'
+ubus call luci getFeatures
+```
+
+说明：
+
+- `rpcd` 只支持 `-s <socket>` 和 `-t <timeout>` 参数；不要用 `/sbin/rpcd -f -l 7` 等方式“调试启动”，它不会进入前台调试模式，而且会在 procd 托管实例之外再启动一个 `rpcd`。
+- 多个 `rpcd` 同时注册同名 ubus 对象时，日志会出现 `Unable to register ubus object luci: Invalid argument`（`ubusd` 拒绝重复 object path，返回 `UBUS_STATUS_INVALID_ARGUMENT`）。这是多实例的后果，不要误判为 `/usr/share/rpcd/ucode/luci` 或 `rpcd-mod-luci` 文件损坏。
+- 如果恢复单实例后仍反复出现 `Instance rpcd::instance1 ... in a crash loop`，请保留 `logread -e rpcd` 完整日志并提交 Issue。
+
+---
+
+## 四、提交 Issue 必附一键采集命令与隐私脱敏红线
 
 提交 Issue 时请清晰写明 **机型名称、固件 Revision、网络拓扑（如 XG-PON 路由拨号或纯桥接、是否开启 SQM / Prism / Wi-Fi）与稳定复现步骤**，并在故障复现现场执行以下一键采集命令：
 

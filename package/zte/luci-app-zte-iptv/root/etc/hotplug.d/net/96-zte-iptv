@@ -1,7 +1,42 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Keep secondary multicast VLAN bridge port non-learning, and the upstream VLANs
-# multicast router ports, across netifd device recreate / reload
+# Keep secondary multicast VLAN bridge port non-learning, the upstream VLANs
+# multicast router ports, and A+B hybrid br-lan state, across netifd device
+# recreate / reload
+
+# A+B hybrid: /etc/hotplug.d/net/40-zte-mcast re-enables br-lan
+# multicast_snooping whenever a PON VLAN device joins the bridge. Re-apply the
+# hybrid runtime state (snooping off, bridge VLANs, nft isolation) right after.
+if [ "$(uci -q get zte_iptv.main.enabled 2>/dev/null)" = "1" ] && \
+   [ "$(uci -q get zte_iptv.main.mode 2>/dev/null)" = "ipoe_bridge_hybrid" ]; then
+	[ -f /var/run/zte-iptv/hybrid-applying ] && exit 0
+	case "${ACTION:-}" in
+		add|move)
+			DEV="${DEVICENAME:-${INTERFACE:-}}"
+			[ -n "${DEV}" ] || exit 0
+			HYBRID_MATCH=0
+			HYBRID_LINKS="$(uci -q get zte_iptv.main._hybrid_links 2>/dev/null || true)"
+			HYBRID_PORTS="$(uci -q get zte_iptv.main.lan_ports 2>/dev/null || true)"
+			WAN_DEV="$(uci -q get zte_iptv.main.wan_dev 2>/dev/null || true)"
+			case "${WAN_DEV}" in ''|auto) WAN_DEV="" ;; esac
+			if [ -z "${WAN_DEV}" ] && [ -n "${HYBRID_LINKS}" ]; then
+				FIRST_LINK="${HYBRID_LINKS%% *}"
+				[ "${FIRST_LINK%.*}" != "${FIRST_LINK}" ] && WAN_DEV="${FIRST_LINK%.*}"
+			fi
+			[ -n "${WAN_DEV}" ] || WAN_DEV="pon"
+			case " ${HYBRID_LINKS} ${HYBRID_PORTS} " in
+				*" ${DEV} "*) HYBRID_MATCH=1 ;;
+			esac
+			case "${DEV}" in
+				"${WAN_DEV}"|"${WAN_DEV}".*) HYBRID_MATCH=1 ;;
+			esac
+			if [ "${HYBRID_MATCH}" -eq 1 ]; then
+				( sleep 1; /usr/sbin/zte-iptv-ctl hybrid-sync >/dev/null 2>&1 ) &
+			fi
+			;;
+	esac
+	exit 0
+fi
 
 [ "${ACTION:-}" = "add" ] || exit 0
 DEV="${DEVICENAME:-${INTERFACE:-}}"

@@ -27,12 +27,12 @@
 
 ## 支持机型与适配状态
 
-当前主线（`next` 分支）共收录 **32 款** 机型。刷机或选购前请先核对下表中的 **适配状态** 与 **刷机方式**：
+当前主线（`next` 分支）共收录 **35 款** 机型。刷机或选购前请先核对下表中的 **适配状态** 与 **刷机方式**：
 
-- <kbd>🟢 已验证</kbd> **（13 款）**：可刷入闪存长期使用，断电重启配置正常保存，核心有线、光口（或交换机）及 Wi-Fi 均已通过真机测试。
+- <kbd>🟢 已验证</kbd> **（15 款）**：可刷入闪存长期使用，断电重启配置正常保存，核心有线、光口（或交换机）及 Wi-Fi 均已通过真机测试。
 - <kbd>🟡 部分可用</kbd> **（6 款）**：系统可正常刷入闪存运行，但个别硬件模块尚在修复或有额外编译要求（详见表格说明）。
-- <kbd>🔵 测试中</kbd> **（7 款）**：已按原厂硬件参数和分区表生成正式刷机包（`sysupgrade.bin`），欢迎有真机的用户反馈测试结果。
-- <kbd>🧪 仅内存版</kbd> **（6 款）**：安全起见暂不生成写闪存刷机包（`IMAGES :=`），默认仅编译出 `initramfs.itb` 内存测试包，供串口 + TFTP 临时引导进系统测试，断电重启即恢复原厂系统。
+- <kbd>🔵 测试中</kbd> **（9 款）**：已按原厂硬件参数和分区表生成正式刷机包（`sysupgrade.bin`），欢迎有真机的用户反馈测试结果。
+- <kbd>🧪 仅内存版</kbd> **（5 款）**：安全起见暂不生成写闪存刷机包（`IMAGES :=`），默认仅编译出 `initramfs.itb` 内存测试包，供串口 + TFTP 临时引导进系统测试，断电重启即恢复原厂系统。
 
 > **重要提醒**：
 > 1. 所有带电话接口的光猫**均不支持电话语音（POTS / VoIP）功能**。
@@ -45,8 +45,7 @@
 | **中兴 ZXSLC SR1010** | `zte_zxslc-sr1010` | ZX279133 (双核)<br>512M / 128M SPI-NAND | 5× 2.5G 网口 (`RTL8372N`) + USB | <kbd>🟢 已验证</kbd><br>保留原厂双系统分区，支持与原厂固件互相切换 | `sysupgrade.bin` + `initramfs.itb`<br>[双分区直刷教程](docs/flashing/ttl-flash-sr1010.md) |
 | **中兴 ZXSLC SR1010 Max** | `zte_zxslc-sr1010-max` | ZX279133 (双核)<br>512M / 128M SPI-NAND | 5× 2.5G 网口 (`RTL8372N`) + USB | <kbd>🟢 已验证</kbd><br>合并为单系统大空间布局（106M UBI 可用空间，无原厂回退槽） | `sysupgrade.bin` + `initramfs.itb`<br>[单槽扩容刷机教程](docs/flashing/ttl-flash-sr1010.md) |
 | **中兴 问天 BE7200 MAX**<br>*(ZXSLC SR7420)* | `zte_zxslc-sr7420` | ZX279133 (双核)<br>1G / 256M SPI-NAND | 1× 10G SFP+ + 4× 2.5G + USB 3.0 + 双频 **Wi-Fi 7** (`2× QCN6224` MLO) + RGB 灯板 | <kbd>🟡 部分可用</kbd><br>双槽回退、万兆光口与 Wi-Fi 7 AP/MLO 已实测；**自行编译需准备外部引导文件**，2.5G 极限吞吐待补测 | 传入外部文件后出 `sysupgrade.bin`<br>[命令行首刷教程](docs/flashing/ttl-flash-sr7420.md) · [硬件说明](docs/flashing/sr7420.md) |
-
-| **中兴 ZXHN Z500** | `zte_zxhn-z500` (`zx279128`) | ZX279128S (双核 A9)<br>128M / 128M SPI-NAND | 3× 1G 网口 (PPE) + MT7613BE / MT7603E | <kbd>🟡 部分可用</kbd><br>独立 `zx279128` 目标；有线路由/NAT、PPE 流卸载与单文件 `sysupgrade.bin` 已实测；Wi-Fi 驱动、固件与校准已编入待实测 | `sysupgrade.bin` + `initramfs.uImage`<br>[TTL/TFTP 刷机教程](docs/flashing/ttl-flash-zxhn-z500.md) |
+| **中兴 ZXHN Z500**（电信定制版）<br>*(理论支持 Z503 移动定制版、Z507 联通定制版、Z506 零售版)* | `zte_zxhn-z500` (`zx279128`) | ZX279128S (双核 A9)<br>128M / 128M SPI-NAND | 3× 1G 网口 (PPE) + MT7613BE / MT7603E | <kbd>🟡 部分可用</kbd><br>独立 `zx279128` 目标；有线路由/NAT、PPE 流卸载、单文件 `sysupgrade.bin`、2.4G/5G Wi-Fi（MT7603E + MT7613BE）及连续两次热重启均已实测 | `sysupgrade.bin` + `initramfs.uImage`<br>[TTL/TFTP 刷机教程](docs/flashing/ttl-flash-zxhn-z500.md) |
 
 ### 2. 纯有线 10G 光猫（11 款，无 Wi-Fi）
 
@@ -62,15 +61,17 @@
 | **创维 Skyworth SK-D841N**<br>*(移动带电话口版)* | `skyworth_sk-d841n` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`RTL8226/8221B`) + 3× 1G + 双 USB | <kbd>🔵 测试中</kbd><br>与 D840N 同源硬件，TTL 免改引导变量（写入 `0x200000` 活动槽） | `sysupgrade.bin` + `initramfs.itb`<br>[刷机方案总览](docs/flashing/README.md) |
 | **中兴 ZXHN F7015MV3**<br>*(移动版 `vid=2`)* | `zte_f7015mv3` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`RTL8226B`) + 3× 1G + USB 3.0/2.0 | <kbd>🔵 测试中</kbd><br>TTL 需改引导变量（`16M @0x1700000 + 216M UBI`） | `sysupgrade.bin` + `initramfs.itb`<br>[刷机方案总览](docs/flashing/README.md) |
 | **中兴 ZXHN F7015UV3b**<br>*(联通版 `vid=80`)* | `zte_f7015uv3b` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`RTL8221B/8226B/ZX279051`) + 3× 1G + 双 USB | <kbd>🔵 测试中</kbd><br>TTL 需改引导变量（`16M @0x1700000 + 216M UBI`） | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-f7015uv3b.md) |
-| **星网锐捷 STAR SG651H** | `star_sg651h` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 10G XG-PON (`UX3361`) + 1× 2.5G (`YT8821`) + 3× 1G | <kbd>🧪 仅内存版</kbd><br>全闪存分区只读保护，供真机测试网口与光口 | **仅 `initramfs.itb`**<br>[TFTP 内存启动说明](docs/flashing/README.md) |
+| **星网锐捷 STAR SG651H** | `star_sg651h` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 10G XG-PON (`UX3361`) + 1× 2.5G (`YT8821`) + 3× 1G | <kbd>🟢 已验证</kbd><br>真机实测通过（`12M @0x200000 + 224M UBI`，保留原厂 `usercfg`/`parameter tags` 只读） | `sysupgrade.bin` + `initramfs.itb`<br>[刷机方案总览](docs/flashing/README.md) |
 
-### 3. Wi-Fi 6 / Wi-Fi 7 光猫与 FTTR 主网关（16 款，含 `ZX279133` 双核与 `ZX279132` 四核）
+### 3. Wi-Fi 6 / Wi-Fi 7 光猫与 FTTR 主网关（19 款，含 `ZX279133` 双核与 `ZX279132` 四核）
 
 | 机型 | Profile 名称 | 芯片 / 内存 / 闪存 | 光口、网口、Wi-Fi 与 FTTR 规格 | 适配状态与说明 | 固件产物与刷机说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **中兴 ZXHN G7615AV5**<br>*(FTTR 主网关 `vid=104`)* | `zte_g7615av5` | ZX279133 (双核)<br>512M / 256M SPI-NAND | Combo PON + 1× 2.5G (`ZX279201A`+`RTL8226B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) + `zte-fttrd` | <kbd>🟢 已验证</kbd><br>XG-PON / GPON / 10G-EPON、2.5G 口及 5GHz 160MHz 无线长时间压测稳定 | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-g7615av5.md) |
 | **中兴 ZXHN F7615MV3**<br>*(移动版 `vid=29`)* | `zte_f7615mv3` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`RTL8221B/8226B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 已验证</kbd><br>兼容两款不同 OOB 规格闪存批次，光口 O5、2.5G、Wi-Fi 与双 USB 全部通过实测 | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-f7615mv3.md) |
+| **中兴 ZXHN F7615TV3**<br>*(电信版 `vid=142`)* | `zte_f7615tv3` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`ZX279051`/`RTL8221B`) + 3× 1G + USB + **Wi-Fi 6** (`MT7916`) | <kbd>🔵 测试中</kbd><br>板级 DTS 已按真机逐路实测写入 5 个面板灯与 RESET 键；本机 `wlan` 校准分区被此前跨机型刷写擦除，Wi-Fi 需回填同型号备份后才可用 | `sysupgrade.bin` + `initramfs.itb`<br>[刷机方案总览](docs/flashing/README.md) |
 | **创维 Skyworth SK-D847N**<br>*(移动版 `vid=2`)* | `skyworth_sk-d847n` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 1× 2.5G (`RTL8221B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 已验证</kbd><br>TTL 免改 U-Boot 环境变量（`zxboot-ubi`，196M UBI） | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-sk-d847n.md) |
+| **创维 Skyworth SK-D849L**<br>*(移动版 `vid=0 / TDY09`)* | `skyworth_sk-d849l` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 多制式 10G PON + 4× 1G（内部 GE PHY，无 2.5G 口） + 1× USB 3.0 + 1× USB 2.0 + **Wi-Fi 6** (`MT7916`) | <kbd>🔵 测试中</kbd><br>TTL 免改 U-Boot 环境变量（`zxboot-ubi`，196M UBI）；2026-12-26 实机刷入验证：4× 1G、双频 MT7916、双 USB、196M UBI 正常，PON 注册/拨号待带纤实测 | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-sk-d849l.md) |
 | **中兴 ZXHN G7615A**<br>*(移动/联通 `vid=139`)* | `zte_g7615a` | **ZX279132 (四核)**<br>512M / 256M SPI-NAND | 双光芯片上行 (`GN28L95+GN25L95`) + 1× 2.5G + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 已验证</kbd><br>基于 Syzygy U-Boot 双 UBI 分区持久化、Wi-Fi 与 USB 均已实测（外置 FPGA 从光猫口暂不支持） | `sysupgrade.bin` + `initramfs.itb`<br>[Syzygy 刷机说明](docs/flashing/ttl-flash-g7615.md) |
 | **中兴 ZXHN F7615MV30**<br>*(移动版 `vid=83`)* | `zte_f7615mv30` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 10G XG-PON + 1× 2.5G (`RTL8221B`) + 3× 1G + 双 USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 已验证</kbd><br>闪存冷启、XG-PON 带纤 O5 注册、2.5G/千兆网口、Wi-Fi 6 与双 USB 均已实测通过 | `sysupgrade.bin` + `initramfs.itb`<br>[刷机方案总览](docs/flashing/README.md) |
 | **中兴 ZXHN G7715V5**<br>*(移动 Wi-Fi 7 FTTR)* | `zte_g7715v5` | ZX279133 (双核)<br>512M / 256M SPI-NAND | 10G PON + 1× 2.5G (`ZX279201`+`RTL8221B`) + 3× 1G + 双 USB + **Wi-Fi 7** (`QCN9224`) | <kbd>🟡 部分可用</kbd><br>闪存持久化、XG-PON 拨号与双 USB 已实测正常；**`QCN9224` Wi-Fi 7 无线与下行 FTTR 暂不可用，仍在修复** | `sysupgrade.bin` + `initramfs.itb`<br>[TTL 刷机教程](docs/flashing/ttl-flash-g7715v5.md) |
@@ -126,7 +127,7 @@ make -j$(nproc)
 
 | 目录 | 中文文档 | English Docs | 内容说明 |
 | :--- | :--- | :--- | :--- |
-| **`docs/flashing/`** | [刷机安全须知与 32 款机型刷机总表](docs/flashing/README.md) | [Flashing Guide & 32-Board Index](docs/flashing/README.en.md) | TTL 接线防变砖须知、5 类分区方案区别，以及 21 篇单机型详细刷机步骤 |
+| **`docs/flashing/`** | [刷机安全须知与 33 款机型刷机总表](docs/flashing/README.md) | [Flashing Guide & 33-Board Index](docs/flashing/README.en.md) | TTL 接线防变砖须知、5 类分区方案区别，以及 22 篇单机型详细刷机步骤 |
 | **`docs/build-and-packages/`** | [编译指南](docs/build-and-packages/build-guide.md) · [内置软件包与插件说明](docs/build-and-packages/packages-matrix.md) | [Build Guide](docs/build-and-packages/build-guide.en.md) · [Packages Matrix](docs/build-and-packages/packages-matrix.en.md) | 编译环境准备、特殊机型构建参数、默认驱动与可选 LuCI 插件清单 |
 | **`docs/diagnostics/`** | [硬件自检、常见排障与提单指南](docs/diagnostics/selftest-and-troubleshooting.md) | [Self-Test & Troubleshooting](docs/diagnostics/selftest-and-troubleshooting.en.md) | `zwrt-ppu-selftest` 9 项自检解读、光口/无线/流控命令行排查工具与日志脱敏说明 |
 | **`docs/architecture/`** | [硬件加速架构与 `ZFP V4.0` 微码表](docs/architecture/zfp-v4-acceleration.md) | [Hardware Offload & ZFP V4.0 Spec](docs/architecture/zfp-v4-acceleration.en.md) | 三层硬件流表卸载细节、PPU 指令 SRAM 分区地址表、各子系统技术规格 |

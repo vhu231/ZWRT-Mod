@@ -2,7 +2,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=sqm-npu-policy
-PKG_RELEASE:=41
+PKG_RELEASE:=42
 PKG_FILE_DEPENDS:=$(CURDIR)/files $(CURDIR)/src
 PKG_LICENSE:=GPL-2.0-only
 
@@ -12,7 +12,7 @@ define Package/sqm-npu-policy
   SECTION:=net
   CATEGORY:=Network
   TITLE:=ZX279133/ZX279132 unified NPU SQM v6.1, L4S ECN, H-QoS & C11 autorate
-  DEPENDS:=@TARGET_zte_zx279133 +zte-core +npu-qos +nftables
+  DEPENDS:=@TARGET_zte_zx279133 +zte-core +npu-qos +nftables +libubus +libubox
 endef
 
 define Package/sqm-npu-policy/description

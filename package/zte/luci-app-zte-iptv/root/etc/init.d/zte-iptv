@@ -5,12 +5,23 @@ START=96
 STOP=15
 USE_PROCD=1
 
+schedule_hybrid_sync() {
+	if [ "$(uci -q get zte_iptv.main.enabled 2>/dev/null)" = "1" ] && \
+	   [ "$(uci -q get zte_iptv.main.mode 2>/dev/null)" = "ipoe_bridge_hybrid" ]; then
+		# zte-mcast (also START=96) may turn br-lan multicast_snooping back on
+		# after this script returns; re-apply the hybrid runtime state once more.
+		( sleep 5; /usr/sbin/zte-iptv-ctl hybrid-sync >/dev/null 2>&1 ) >/dev/null 2>&1 </dev/null &
+	fi
+}
+
 boot() {
 	/usr/sbin/zte-iptv-ctl boot >/dev/null 2>&1 || true
+	schedule_hybrid_sync
 }
 
 start_service() {
 	/usr/sbin/zte-iptv-ctl boot >/dev/null 2>&1 || true
+	schedule_hybrid_sync
 }
 
 reload_service() {

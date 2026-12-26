@@ -5277,7 +5277,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  #endif
  	int irqs[ZX279133_NUM_IRQS];
  };
-@@ -1634,10 +1786,12 @@
+@@ -1636,10 +1788,12 @@
  				    struct net_device *dev,
  				    const struct sk_buff *skb);
  int zx279133_np_tun_runtime_sync(struct zx279133_eth *eth);
@@ -5291,7 +5291,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  void zx279133_tun_schedule_refresh(struct zx279133_eth *eth);
  int zx279133_ppu_sqm_hooks_set(struct zx279133_eth *eth, bool arm);
  int zx279133_np_sqm_runtime_sync(struct zx279133_eth *eth, bool enabled);
-@@ -1647,15 +1801,21 @@
+@@ -1649,15 +1803,21 @@
  void zx279133_route_set(struct zx279133_eth *eth, bool enabled);
  int zx279133_vlan_runtime_prepare(struct zx279133_eth *eth);
  int zx279133_direct_port_bringup(struct zx279133_eth *eth, u32 hw_port);
@@ -5315,7 +5315,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  int zx279133_wan_port_bringup(struct zx279133_eth *eth);
  void zx279133_program_spa_uc_macs(struct zx279133_eth *eth);
  int zx279133_lan_vport_wan_set(struct zx279133_eth *eth, u16 vport, bool wan);
-@@ -1763,6 +1923,7 @@
+@@ -1765,6 +1925,7 @@
  				    unsigned int smac_idx);
  void zx279133_xmac_stats_work(struct work_struct *work);
  
@@ -5323,7 +5323,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  u32 zx279133_ssch_companion_fill(struct zx279133_eth *eth);
  int zx279133_hardware_prepare(struct zx279133_eth *eth);
  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
-@@ -1771,6 +1932,7 @@
+@@ -1773,6 +1934,7 @@
  int zx279133_wan_vlan_update(struct zx279133_eth *eth, __be16 proto,
  			    u16 vid, bool add);
  void zx279133_hardware_unprepare(struct zx279133_eth *eth);

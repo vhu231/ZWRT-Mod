@@ -1249,12 +1249,20 @@ static void clear_staged_qos(const char *ifn, uint32_t first_queue)
 	}
 }
 
+/* The runtime MAC policer / nft sync is the last step of apply.  It is
+ * deliberately non-fatal for a normal apply (a missing nft set must not
+ * turn the whole device into pass-through), but a rollback has to know
+ * about it: reporting success when UCI was restored and the NPU rules
+ * were not would leave an invisible half-applied state. */
+static bool g_last_apply_sync_failed;
+
 static int cmd_apply_policy(bool write_stamp, bool allow_dedup)
 {
 	struct zc_uci_doc doc;
 	int err = 0;
 	char fp_str[128] = "";
 
+	g_last_apply_sync_failed = false;
 	if (write_stamp || allow_dedup)
 		compute_apply_fingerprint(fp_str, sizeof(fp_str));
 	if (allow_dedup && fp_str[0] && check_apply_stamp_dedup(fp_str))
@@ -1806,10 +1814,17 @@ static int cmd_apply_policy(bool write_stamp, bool allow_dedup)
 	/* 6. Re-apply persistent MAC host limits & MAC policers AFTER SQM activation */
 	if (err == 0) {
 		reapply_saved_host_limits(&doc);
-		if (npol > 0U)
-			(void)sync_mac_policy_collect_and_apply_policers(&doc, eff, neff);
-		else
-			(void)reconcile_orphan_mac_policers(&doc, NULL, 0);
+		if (npol > 0U) {
+			if (sync_mac_policy_collect_and_apply_policers(&doc, eff, neff) < 0) {
+				fprintf(stderr,
+					"sqm-npu-ctl: warning: MAC policer runtime sync failed\n");
+				g_last_apply_sync_failed = true;
+			}
+		} else if (reconcile_orphan_mac_policers(&doc, NULL, 0) < 0) {
+			fprintf(stderr,
+				"sqm-npu-ctl: warning: orphan MAC policer cleanup failed\n");
+			g_last_apply_sync_failed = true;
+		}
 	}
 
 	if (err != 0) {
@@ -2702,11 +2717,106 @@ static bool sqm_ctl_cmd_is_mutating(const char *sub, int argc, char **argv)
 	       !strcmp(sub, "flow-limit") || !strcmp(sub, "app-limit") ||
 	       !strcmp(sub, "host-limit") || !strcmp(sub, "unlearn") ||
 	       !strcmp(sub, "whitelist-add") || !strcmp(sub, "whitelist-del") ||
-	       !strcmp(sub, "reset-stats");
+	       !strcmp(sub, "reset-stats") || !strcmp(sub, "history-rollback") ||
+	       !strcmp(sub, "alerts-ack");
+}
+
+static int cmd_history_rollback(int argc, char **argv)
+{
+	char *target = NULL, *prev = NULL;
+	size_t tlen = 0, plen = 0;
+	int rc;
+
+	if (argc != 3 || !argv[2] || !*argv[2]) {
+		fprintf(stderr, "Usage: sqm-npu-ctl history-rollback <entry-id>\n");
+		return 2;
+	}
+	if (sqm_audit_snapshot_read(argv[2], &target, &tlen) != 0) {
+		fprintf(stderr, "sqm-npu-ctl: no rollback snapshot for entry '%s'\n",
+			argv[2]);
+		return 1;
+	}
+	if (sqm_audit_config_read(&prev, &plen) != 0) {
+		fprintf(stderr, "sqm-npu-ctl: failed to read %s\n", SQM_UCI_PATH);
+		free(target);
+		return 1;
+	}
+	if (sqm_audit_config_write(target, tlen) != 0) {
+		fprintf(stderr, "sqm-npu-ctl: failed to restore configuration snapshot\n");
+		free(target);
+		free(prev);
+		return 1;
+	}
+	bool restored_prev = false;
+
+	rc = cmd_apply_policy(true, false);
+	if (rc != 0) {
+		fprintf(stderr,
+			"sqm-npu-ctl: rollback apply failed; restoring previous configuration\n");
+		if (sqm_audit_config_write(prev, plen) == 0)
+			restored_prev = true;
+		if (cmd_apply_policy(true, false) != 0 || g_last_apply_sync_failed)
+			fprintf(stderr,
+				"sqm-npu-ctl: rollback compensation could not restore the runtime state; an explicit apply is required\n");
+		rc = 1;
+	} else if (g_last_apply_sync_failed) {
+		/* UCI was restored, but the NPU/nft rules were not: never
+		 * report this as a successful rollback.  Keep the restored
+		 * configuration and ask for a re-apply instead of undoing
+		 * it into a pass-through half-state. */
+		fprintf(stderr,
+			"sqm-npu-ctl: configuration snapshot restored, but MAC policer runtime sync failed; re-apply to finish the rollback\n");
+		rc = 1;
+	}
+	/* Record the attempt (success or failure) while the control lock is
+	 * still held, so history and configuration cannot diverge.  When
+	 * compensation wrote prev back to disk, keep latest.cfg aligned with
+	 * prev instead of overwriting it with the unapplied target. */
+	(void)sqm_audit_record("history-rollback", argc, argv,
+			       prev, plen,
+			       restored_prev ? prev : target,
+			       restored_prev ? plen : tlen, rc);
+	free(target);
+	free(prev);
+	return rc;
 }
 
 int sqm_npu_ctl_main(int argc, char **argv)
 {
+	/* Strip optional trailing --session=<rpcd session id>.  The LuCI
+	 * front-end passes the session token for mutating requests; the
+	 * operator name is resolved server-side through ubus session.get so a
+	 * browser cannot claim another operator by sending --actor=.  Legacy
+	 * --actor= flags are ignored. */
+	/* Never trust an inherited actor name from the caller environment. */
+	unsetenv("SQM_NPU_ACTOR");
+
+	const char *session_arg = NULL;
+	int out_argc = (argc > 1) ? 2 : argc;
+	for (int i = 2; i < argc; i++) {
+		if (!strncmp(argv[i], "--session=", 10)) {
+			session_arg = argv[i] + 10;
+			continue;
+		}
+		if (!strncmp(argv[i], "--actor=", 8))
+			continue;
+		argv[out_argc++] = argv[i];
+	}
+	argc = out_argc;
+	if (argc >= 0)
+		argv[argc] = NULL;
+	if (session_arg && *session_arg) {
+		char who[48];
+		int rs = sqm_audit_resolve_session(session_arg, who, sizeof(who));
+
+		if (rs <= 0) {
+			fprintf(stderr, "sqm-npu-ctl: %s session\n",
+				rs < 0 ? "malformed" : "invalid or expired");
+			return 1;
+		}
+		setenv("SQM_NPU_ACTOR", who, 1);
+	}
+
 	const char *sub = (argc >= 2) ? argv[1] : "status";
 	int lock_fd = -1;
 	int rc = 2;
@@ -2714,7 +2824,18 @@ int sqm_npu_ctl_main(int argc, char **argv)
 	const char *from_init_env = getenv("SQM_NPU_FROM_INIT");
 	bool from_init = (from_init_env && !strcmp(from_init_env, "1"));
 
-	if (sqm_ctl_cmd_is_mutating(sub, argc, argv)) {
+	bool is_mutating = sqm_ctl_cmd_is_mutating(sub, argc, argv);
+	bool need_lock = is_mutating || !strcmp(sub, "history");
+
+	/* Without a session token the operation cannot be attributed to a
+	 * logged-in operator.  Never fall back to a privileged-looking name:
+	 * sqm_ctl_audit.c records these as "unattributed".  The LuCI view
+	 * always supplies --session= through withSession(). */
+	if (is_mutating && (!session_arg || !*session_arg) && !from_init)
+		fprintf(stderr,
+			"sqm-npu-ctl: warning: no --session=; this operation is recorded as unattributed\n");
+
+	if (need_lock) {
 		lock_fd = sqm_ctl_lock_acquire();
 		if (lock_fd < 0) {
 			fprintf(stderr, "sqm-npu-ctl: failed to lock %s: %s\n",
@@ -2725,6 +2846,15 @@ int sqm_npu_ctl_main(int argc, char **argv)
 
 	if (!strcmp(sub, "status")) {
 		rc = cmd_status_json();
+	} else if (!strcmp(sub, "history")) {
+		rc = cmd_history_json(argc, argv);
+	} else if (!strcmp(sub, "history-rollback")) {
+		rc = cmd_history_rollback(argc, argv);
+		need_procd_notify = (rc == 0 && !from_init);
+	} else if (!strcmp(sub, "alerts")) {
+		rc = cmd_alerts_json(argc, argv);
+	} else if (!strcmp(sub, "alerts-ack")) {
+		rc = cmd_alerts_ack(argc, argv);
 	} else if (!strcmp(sub, "mac-snap")) {
 		rc = cmd_mac_snap_json(argc, argv);
 	} else if (!strcmp(sub, "mac-clear")) {
@@ -2838,12 +2968,18 @@ int sqm_npu_ctl_main(int argc, char **argv)
 		rc = zc_npu_sqm_cmd("reset-stats\n", 12U) == 0 ? 0 : 1;
 	} else {
 		fprintf(stderr,
-			"Usage: sqm-npu-ctl <status|mac-snap [start end]|mac-clear [mac|all]|"
+			"Usage: sqm-npu-ctl <status|history [limit]|history-rollback <id>|"
+			"alerts|alerts-ack <id|all>|mac-snap [start end]|mac-clear [mac|all]|"
 			"hist-flush [--force]|hist-clear <all|before date|start [end]>|"
 			"sync-mac-policy|connections|apply|start|stop|oaf-reload|set-weights|"
 			"flow-limit|app-limit|host-limit|unlearn|whitelist-add|whitelist-del|reset-stats>\n");
 		rc = 2;
 	}
+
+	/* Record successful (and config-mutating failed) operations while the
+	 * control lock is still held so the snapshot/diff is serialized. */
+	if (is_mutating && strcmp(sub, "history-rollback") != 0)
+		(void)sqm_audit_after_command(sub, argc, argv, rc);
 
 	sqm_ctl_lock_release(lock_fd);
 	/* Notify procd AFTER releasing global lock so SIGTERM->hist-flush cannot deadlock */

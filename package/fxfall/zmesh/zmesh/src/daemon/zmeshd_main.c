@@ -298,6 +298,9 @@ struct zmeshd_state {
 		 * same single-TLV M2 as any agent, ACD queries are ignored.
 		 */
 		bool                   zte_acd;
+		bool                   easymesh_std;
+		bool                   zte_peer_seen;
+		char                   local_model[64];
 	} fh_cfg;
 	uint8_t                    m2_tlv_buf[2560];
 	struct zmesh_intent_ir     m2_intents[ZMESH_HOST_BSS_MAX];
@@ -660,6 +663,11 @@ static void load_fronthaul_config(struct zmeshd_state *st, const char *buf)
 		st->fh_cfg.hidden = bv;
 	st->fh.wifi5_compat = (json_get_bool(buf, "wifi5_compat", &bv) && bv);
 	st->fh_cfg.zte_acd = (json_get_bool(buf, "zte_acd", &bv) && bv);
+	st->fh_cfg.easymesh_std = (json_get_str(buf, "arch_mode", s, sizeof(s)) &&
+				   strcmp(s, "easymesh_std") == 0);
+	if (!json_get_str(buf, "local_model", st->fh_cfg.local_model,
+			  sizeof(st->fh_cfg.local_model)))
+		st->fh_cfg.local_model[0] = '\0';
 	st->fh.beacon_int_ms = 100U;
 	if (json_get_int(buf, "beacon_interval", &iv) && iv >= 20 && iv <= 1000)
 		st->fh.beacon_int_ms = (uint16_t)iv;
@@ -4550,6 +4558,27 @@ static void fill_ctrl_ext_caps(const struct zmeshd_state *st,
 	(void)snprintf(caps->backend_id, sizeof(caps->backend_id), "zmeshd");
 }
 
+static bool cmdu_has_zte_vendor_tlv(const struct zmesh_tlv_index *tlvs)
+{
+	static const uint8_t zte_oui[3] = { 0x00U, 0x19U, 0xC6U };
+	const struct zmesh_tlv_span *vt = tlvs ? zmesh_tlv_find_vendor(tlvs, zte_oui) : NULL;
+
+	return vt && !(vt->len >= 7U && memcmp(vt->val + 3, "ZML2", 4U) == 0);
+}
+
+static bool has_known_zte_peer(const struct zmeshd_state *st)
+{
+	size_t i;
+
+	if (st->fh_cfg.zte_peer_seen)
+		return true;
+	for (i = 0U; i < st->node_count; ++i) {
+		if (st->nodes[i].online && strcmp(st->nodes[i].vendor, "ZTE") == 0)
+			return true;
+	}
+	return false;
+}
+
 static void send_periodic_discovery(struct zmeshd_state *st)
 {
 	uint8_t buf[512];
@@ -4561,6 +4590,12 @@ static void send_periodic_discovery(struct zmeshd_state *st)
 	if (zmesh_1905_build_discovery(buf, sizeof(buf), &len, ++st->mid_seq,
 				       st->net.local_mac, st->net.local_mac,
 				       has_ext ? &ext : NULL) == ZMESH_OK) {
+		if (!st->fh_cfg.easymesh_std &&
+		    (st->fh_cfg.zte_acd || has_known_zte_peer(st))) {
+			(void)zmesh_1905_append_zte_dev_iden_ext(
+				buf, sizeof(buf), &len, st->net.local_mac,
+				st->fh_cfg.local_model, NULL);
+		}
 		(void)zmeshd_net_send_l2(&st->net, ZMESH_1905_MCAST_MAC,
 					 ZMESH_ETH_P_1905, buf, len);
 	}
@@ -5506,9 +5541,19 @@ static zmesh_err_t process_rx_cmdu(struct zmeshd_state *st,
 			const struct zmesh_tlv_span *fb =
 				zmesh_tlv_find(&st->rx_tlvs, ZMESH_TLV_AUTOCFG_FREQ_BAND);
 			uint8_t band = (fb && fb->len >= 1U) ? fb->val[0] : ZMESH_1905_BAND_5G;
+			int nidx = find_node_idx(st, src_mac);
+			bool zte_search = cmdu_has_zte_vendor_tlv(&st->rx_tlvs) ||
+					  (nidx >= 0 && strcmp(st->nodes[nidx].vendor, "ZTE") == 0);
+			if (zte_search)
+				st->fh_cfg.zte_peer_seen = true;
 			if (zmesh_1905_build_autocfg_resp(txbuf, sizeof(st->tx_frag_buf), &txlen,
 							  hdr.mid, band,
 							  has_ext ? &ext : NULL) == ZMESH_OK) {
+				if (!st->fh_cfg.easymesh_std && zte_search) {
+					(void)zmesh_1905_append_zte_dev_iden_ext(
+						txbuf, sizeof(st->tx_frag_buf), &txlen,
+						st->net.local_mac, st->fh_cfg.local_model, NULL);
+				}
 				(void)zmeshd_net_send_l2(&st->net, src_mac, ZMESH_ETH_P_1905,
 							 txbuf, txlen);
 			}

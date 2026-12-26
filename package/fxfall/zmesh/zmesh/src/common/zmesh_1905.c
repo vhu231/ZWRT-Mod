@@ -1622,6 +1622,94 @@ zmesh_err_t zmesh_1905_build_autocfg_resp(uint8_t *buf, size_t cap, size_t *out_
 	return zmesh_cmdu_finish(&w, out_len);
 }
 
+zmesh_err_t zmesh_1905_append_zte_dev_iden_ext(uint8_t *cmdu_buf, size_t cap,
+					       size_t *len_inout,
+					       const uint8_t al_mac[6],
+					       const char *model,
+					       const char *market_sign)
+{
+	static const uint8_t zte_oui[3] = { 0x00U, 0x19U, 0xC6U };
+	uint8_t vbuf[256];
+	size_t voff = 0U, sub40_hdr, sub40_start, base_len;
+	const char *mdl = (model && model[0]) ? model : "ZXSLC SR1010";
+	const char *msign = (market_sign && market_sign[0]) ? market_sign : "8000";
+	size_t mlen = strlen(mdl);
+	size_t slen = strlen(msign);
+
+	if (!cmdu_buf || !len_inout || !al_mac ||
+	    *len_inout < ZMESH_1905_HDR_LEN + 3U || *len_inout > cap)
+		return ZMESH_ERR_INVAL;
+
+	base_len = *len_inout - 3U;
+	if (cmdu_buf[base_len] != ZMESH_TLV_EOM ||
+	    cmdu_buf[base_len + 1U] != 0x00U ||
+	    cmdu_buf[base_len + 2U] != 0x00U)
+		return ZMESH_ERR_PARSE;
+
+	if (mlen > 48U)
+		mlen = 48U;
+	if (slen > 15U)
+		slen = 15U;
+
+	/* 6B ZTE Vendor Header (OUI 00:19:C6, ver=0x02, band=0x00, type=0x09) */
+	memcpy(vbuf, zte_oui, 3U);
+	vbuf[3] = 0x02U;
+	vbuf[4] = 0x00U;
+	vbuf[5] = 0x09U;
+	voff = 6U;
+
+	/* Sub-TLV 0x40 (VonderDevIdenExt, byte-compatible with stock ZTE OEM) */
+	sub40_hdr = voff;
+	vbuf[voff++] = 0x40U;
+	voff += 2U;
+	sub40_start = voff;
+
+	memset(vbuf + voff, 0, 128U);
+	(void)snprintf((char *)(vbuf + voff), 64U, "ZWRT%02X%02X%02X%02X%02X%02X",
+		       al_mac[0], al_mac[1], al_mac[2],
+		       al_mac[3], al_mac[4], al_mac[5]);
+	voff += 128U;
+
+	vbuf[voff++] = 0x00U; /* str[0]: "" */
+	vbuf[voff++] = (uint8_t)mlen;
+	memcpy(vbuf + voff, mdl, mlen);
+	voff += mlen;
+	vbuf[voff++] = 3U; /* str[2]: "ZTE" */
+	memcpy(vbuf + voff, "ZTE", 3U);
+	voff += 3U;
+	vbuf[voff++] = (uint8_t)slen;
+	memcpy(vbuf + voff, msign, slen);
+	voff += slen;
+	vbuf[voff++] = 0x00U; /* str[4]: "" */
+	vbuf[voff++] = 0x00U; /* BE32 0x00000080 */
+	vbuf[voff++] = 0x00U;
+	vbuf[voff++] = 0x00U;
+	vbuf[voff++] = 0x80U;
+
+	put_be16(vbuf + sub40_hdr + 1U, (uint16_t)(voff - sub40_start));
+
+	/* Sub-TLV 0x41 (DeviceVersion) */
+	vbuf[voff++] = 0x41U;
+	put_be16(vbuf + voff, 3U);
+	voff += 2U;
+	vbuf[voff++] = 0x03U;
+	vbuf[voff++] = 0x03U;
+	vbuf[voff++] = 0x03U;
+
+	if (base_len + 3U + voff + 3U > cap)
+		return ZMESH_ERR_NOSPC;
+
+	cmdu_buf[base_len] = ZMESH_TLV_VENDOR_SPECIFIC;
+	put_be16(cmdu_buf + base_len + 1U, (uint16_t)voff);
+	memcpy(cmdu_buf + base_len + 3U, vbuf, voff);
+	base_len += 3U + voff;
+	cmdu_buf[base_len++] = ZMESH_TLV_EOM;
+	cmdu_buf[base_len++] = 0x00U;
+	cmdu_buf[base_len++] = 0x00U;
+	*len_inout = base_len;
+	return ZMESH_OK;
+}
+
 zmesh_err_t zmesh_1905_build_autocfg_renew(uint8_t *buf, size_t cap, size_t *out_len,
 					   uint16_t mid, const uint8_t al_mac[6],
 					   uint8_t band)

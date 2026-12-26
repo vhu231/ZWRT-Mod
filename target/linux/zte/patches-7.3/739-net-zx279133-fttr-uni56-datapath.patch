@@ -174,7 +174,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  			hwp = (step < ARRAY_SIZE(eth->phys_ports)) ?
  			      eth->phys_ports[step].hw_port :
  			      eth->primary_hw_port;
-@@ -1924,7 +1978,13 @@
+@@ -1926,7 +1980,13 @@
  void zx279133_xmac_stats_work(struct work_struct *work);
  
  bool zx279133_wan_mac_admitted(struct zx279133_eth *eth, const u8 *mac);
@@ -188,7 +188,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  int zx279133_hardware_prepare(struct zx279133_eth *eth);
  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
  			      const unsigned long *vids);
-@@ -1937,6 +1997,31 @@
+@@ -1939,6 +1999,31 @@
  void zx279133_miniolt_update_carrier(struct zx279133_eth *eth);
  int zx279133_miniolt_register(struct zx279133_eth *eth);
  int zx279133_companion_lan_register(struct zx279133_eth *eth);

@@ -35,7 +35,7 @@ ZWRT 采用 **7 包独立原生 ELF 解耦架构** 与标准 `target.mk` / `DEVI
 | :--- | :--- | :--- |
 | **`zte-audit`** + **`luci-app-zte-audit`** | `package/zte/{zte-audit,luci-app-zte-audit}` | **NPU 协同零轮询 L7 行为审计**：未启用时 `STATIC_KEY` 零指令/零内存开销；启用后支持 TLS SNI（含后量子分片拼接）、HTTP Host、QUIC v1/v2 解密审计与 96 KiB 流式 CRC32 UBIFS 持久化快照 |
 | **`zmesh`** + **`luci-app-zmesh`** | `package/fxfall/zmesh` | **跨平台 Mesh 主控中心**：模块化协议翻译器（`zmeshd` + `libzmeshd_ir` + `zmesh-ctl`），支持 OpenWrt `ubus`、EasyMesh/prplMesh、FTTR 与跨平台漫游控制 |
-| **`luci-app-zte-iptv`**<br>*(含 `zte-iptv-omcproxy`、`zte-iptv-msd`)* | `package/zte/` | **ZTE 全模式 IPTV 套件**：支持 IPTV 专网持久 PPPoE 拨号（自动派生唯一 MAC）、纯二层桥接（`zfp-l2b` 硬件快转）、纯 `fw4` IGMPv2/v3 & MLDv2 组播代理，以及组播/FCC/RTSP 转 HTTP 单播（MSD Hub） |
+| **`luci-app-zte-iptv`**<br>*(含 `zte-iptv-omcproxy`、`zte-iptv-msd`)* | `package/zte/` | **ZTE 全模式 IPTV 套件**：支持 IPTV 专网持久 PPPoE 拨号（自动派生唯一 MAC）、纯二层桥接（`zfp-l2b` 硬件快转）、A+B 混合口桥接（A 面未标记 VLAN 1 + B 面 tagged VLAN 透传 + Option 125 自动注入，见 [上海电信 IPTV 配置](../iptv-shanghai.md)）、纯 `fw4` IGMPv2/v3 & MLDv2 组播代理，以及组播/FCC/RTSP 转 HTTP 单播（MSD Hub） |
 | **`luci-app-prism`** | `package/fxfall/luci-app-prism` | **智能策略路由与 NPU 直通桥（Prism v2.0）**：联动 `kmod-npu-tun` XDP 直通与 `zfp-tun` 硬件分流、大陆 CIDR 绕行保活硬件流表、转发链 QUIC UDP/443 精细阻断及 BTTL SEC 状态监控 |
 | **`luci-app-flowproxy`** | `package/fxfall/luci-app-flowproxy` | **FlowProxy 分流与遥测控制面板**：采用 `FPSM v4` 4 KiB `/tmp/flowproxy/telemetry.shm` 无等待 Seqlock 共享内存遥测与广告过滤规则联动 |
 | **`luci-app-lumen`** | `package/fxfall/luci-app-lumen` | **纯 C 轻量级边缘网关（Lumen）**：集成 DDNS 动态域名、ACME 自动化 TLS 证书签发、反向代理、端口转发与系统安全入口 |

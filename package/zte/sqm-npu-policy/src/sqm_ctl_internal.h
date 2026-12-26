@@ -312,6 +312,19 @@ void append_app_limits_json(struct zc_buf *jb, const struct zc_oaf_catalog *app_
 void sqm_sync_oaf_icons(bool en_oaf);
 void sqm_ensure_oaf_icons_ready(bool en_oaf, const struct zc_oaf_db_info *dbi);
 int cmd_status_json(void);
+int cmd_history_json(int argc, char **argv);
+int cmd_alerts_json(int argc, char **argv);
+int cmd_alerts_ack(int argc, char **argv);
+int sqm_alerts_sync(const char *const *warnings, size_t nwarn);
+int sqm_status_sync_alerts(void);
+int sqm_audit_after_command(const char *sub, int argc, char **argv, int rc);
+int sqm_audit_resolve_session(const char *sid, char *out, size_t out_sz);
+int sqm_audit_snapshot_read(const char *id, char **out, size_t *out_len);
+int sqm_audit_config_read(char **out, size_t *out_len);
+int sqm_audit_config_write(const char *data, size_t len);
+int sqm_audit_record(const char *action, int argc, char **argv,
+		     const char *before, size_t before_len,
+		     const char *after, size_t after_len, int rc);
 int cmd_hist_flush(bool force, bool emit_json, bool if_active);
 int cmd_hist_clear(int argc, char **argv);
 int cmd_mac_clear(int argc, char **argv);

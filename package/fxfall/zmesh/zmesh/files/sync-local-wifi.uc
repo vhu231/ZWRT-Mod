@@ -1283,7 +1283,11 @@ function resolve_effective_11r(raw_mode) {
  * cannot be changed on them. Its state files say so; the persisted one is for
  * the start, before zmeshd runs.
  */
-function resolve_mdid(raw_mdid) {
+function resolve_mdid(raw_mdid, raw_mode) {
+	const m = lc(trim('' + (raw_mode ?? 'auto')));
+	if (m != '1' && m != 'true' && m != 'on')
+		return normalize_mdid_hex4(raw_mdid);
+
 	for (let p in [ getenv('ZMESH_FT_RUNTIME_JSON') || '/var/run/zmesh/ft_runtime.json',
 			getenv('ZMESH_CLUSTER_STATE_JSON') || '/etc/zmesh/roam_cluster_state.json' ]) {
 		const txt = readfile(p);
@@ -1292,7 +1296,7 @@ function resolve_mdid(raw_mdid) {
 		try {
 			const st = json(txt);
 			if (type(st) == 'object')
-				return normalize_mdid_hex4(st.zte_ft === true ? st.mdid : raw_mdid);
+				return normalize_mdid_hex4((st.zte_ft === true && st.mdid) ? st.mdid : raw_mdid);
 		} catch (e) {}
 	}
 	return normalize_mdid_hex4(raw_mdid);
@@ -1305,7 +1309,7 @@ const hidden = (g.hidden == '1') ? '1' : '0';
 const r11k = (g.roam_11k != '0') ? '1' : '0';
 const r11v = (g.roam_11v != '0') ? '1' : '0';
 const r11r = resolve_effective_11r(g.roam_11r);
-const mdom = resolve_mdid(g.mobility_domain);
+const mdom = resolve_mdid(g.mobility_domain, g.roam_11r);
 const acl_mode = trim('' + (g.acl_mode || 'disabled'));
 const raw_acl = g.acl_mac;
 const acl_list = (type(raw_acl) == 'array') ? raw_acl : (raw_acl ? [ raw_acl ] : []);

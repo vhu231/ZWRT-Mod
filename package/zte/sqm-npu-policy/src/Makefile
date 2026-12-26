@@ -12,13 +12,14 @@ CTL_OBJS := \
 	sqm_ctl_status.o \
 	sqm_ctl_conn.o \
 	sqm_ctl_policy.o \
+	sqm_ctl_audit.o \
 	oaf_db.o \
 	sqm_hist.o
 
 all: sqm-npu-ctl sqm-npu-autorate
 
 sqm-npu-ctl: $(CTL_OBJS)
-	$(LD_CC) $(LDFLAGS) -o $@ $(CTL_OBJS) -lztecore -lm
+	$(LD_CC) $(LDFLAGS) -o $@ $(CTL_OBJS) -lztecore -lubus -lubox -lm
 
 sqm-npu-autorate: sqm-npu-autorate.o
 	$(LD_CC) $(LDFLAGS) -o $@ $^
@@ -26,7 +27,7 @@ sqm-npu-autorate: sqm-npu-autorate.o
 %.o: %.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<
 
-sqm_ctl_common.o sqm_ctl_status.o sqm_ctl_conn.o sqm_ctl_policy.o: sqm_ctl_internal.h
+sqm_ctl_common.o sqm_ctl_status.o sqm_ctl_conn.o sqm_ctl_policy.o sqm_ctl_audit.o: sqm_ctl_internal.h
 
 clean:
 	rm -f *.o sqm-npu-ctl sqm-npu-autorate

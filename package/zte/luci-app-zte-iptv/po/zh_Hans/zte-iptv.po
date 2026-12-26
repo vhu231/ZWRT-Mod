@@ -41,3 +41,228 @@ msgstr "启用并应用单播转换"
 
 msgid "停用单播转换"
 msgstr "停用单播转换"
+
+msgid "A+B 混合口中"
+msgstr "A+B 混合口中"
+
+msgid "A 面认证 DHCP Option 125"
+msgstr "A 面认证 DHCP Option 125"
+
+msgid "一键填入上海电信 A+B 预设"
+msgstr "一键填入上海电信 A+B 预设"
+
+msgid "A+B 混合口桥接"
+msgstr "A+B 混合口桥接"
+
+msgid "Disabled"
+msgstr "未启用"
+
+msgid "Not running"
+msgstr "未运行"
+
+msgid "Running · Clients: %d · %s Mbps"
+msgstr "运行中 · %d 个客户端 · %s Mbps"
+
+msgid "Additional network"
+msgstr "附加线路"
+
+msgid "Multicast interface"
+msgstr "组播接口"
+
+msgid "Port"
+msgstr "端口"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Additional multicast networks"
+msgstr "附加组播线路"
+
+msgid "These receivers follow the main service switch and listen only on the LAN IPv4 address. Configure isolation and multicast rules yourself for existing interfaces. For dedicated ports and VLANs, applying changes creates the required interfaces and firewall rules or removes them when you disable or delete a receiver. Additional receivers do not support FCC or RTSP."
+msgstr "随单播转换总开关启停，仅监听家庭 LAN 的 IPv4 地址。已有接口需自行配置隔离及收流规则。物理网口和 VLAN 模式自动管理接口与防火墙，停用或删除并应用时清理。附加线路不启用 FCC 或 RTSP。"
+
+msgid "Add network"
+msgstr "添加线路"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Network name"
+msgstr "线路名称"
+
+msgid "Optional"
+msgstr "可选"
+
+msgid "Access mode"
+msgstr "接入方式"
+
+msgid "Existing network interface"
+msgstr "已有网络接口"
+
+msgid "Dedicated Ethernet port (untagged)"
+msgstr "独立物理网口（不打标签）"
+
+msgid "Parent interface"
+msgstr "父接口"
+
+msgid "Enter an Ethernet device that is not part of a bridge. To share a broadband port, select VLAN and make sure the upstream device passes the VLAN tag."
+msgstr "填写已脱离网桥的以太网设备名。共享宽带口时请选择 VLAN，并确保上游透传对应标签。"
+
+msgid "Enter a valid parent interface name."
+msgstr "请输入有效的父接口名称"
+
+msgid "The VLAN ID cannot start with zero."
+msgstr "VLAN ID 不能以 0 开头"
+
+msgid "Each VLAN on the same parent interface must have a unique ID."
+msgstr "同一父接口上的 VLAN ID 不能重复"
+
+msgid "VLAN priority (802.1p)"
+msgstr "VLAN 优先级（802.1p）"
+
+msgid "Address assignment"
+msgstr "获取地址方式"
+
+msgid "DHCP (ignore default route and DNS)"
+msgstr "DHCP（忽略默认路由和 DNS）"
+
+msgid "Static IPv4"
+msgstr "静态 IPv4"
+
+msgid "Unmanaged"
+msgstr "无协议"
+
+msgid "IPv4 address / prefix length"
+msgstr "IPv4 地址 / 前缀长度"
+
+msgid "Enter an IPv4 address with a prefix length."
+msgstr "请填写 IPv4 地址及前缀长度"
+
+msgid "IGMP upstream"
+msgstr "IGMP 上游"
+
+msgid "Use the multicast interface"
+msgstr "跟随组播接口"
+
+msgid "HTTP port"
+msgstr "HTTP 端口"
+
+msgid "Enter a port number between 1024 and 65535."
+msgstr "请输入 1024 至 65535 之间的端口号"
+
+msgid "Another receiver already uses this port."
+msgstr "该端口已由其他单播转换线路使用"
+
+msgid "Playback token"
+msgstr "播放密钥"
+
+msgid "Enter a valid VLAN ID (1–4094)."
+msgstr "请输入有效的 VLAN ID (1–4094)"
+
+msgid "The VLAN ID must be an integer between 1 and 4094."
+msgstr "VLAN ID 必须是 1 到 4094 之间的整数"
+
+msgid "The VLAN ID must be between 1 and 4094."
+msgstr "VLAN ID 必须在 1 到 4094 之间"
+
+msgid "VLAN %d is reserved by the internal switch (reserved IDs: %s). Choose another VLAN ID."
+msgstr "VLAN %d 为内置交换机硬件传输保留通道（保留 VID：%s），请改用其他 VLAN ID"
+
+msgid "Check the highlighted fields."
+msgstr "请检查标红字段"
+
+msgid "Failed to apply changes: %s"
+msgstr "应用失败：%s"
+
+msgid "Operation failed: %s"
+msgstr "操作失败：%s"
+
+msgid "Invalid HTTP port."
+msgstr "无效的 HTTP 端口"
+
+msgid "Invalid parent interface."
+msgstr "无效的父接口"
+
+msgid "Invalid VLAN ID."
+msgstr "无效的 VLAN ID"
+
+msgid "Invalid VLAN priority."
+msgstr "无效的 VLAN 优先级"
+
+msgid "Invalid address assignment protocol."
+msgstr "无效的地址协议"
+
+msgid "Unable to load %s."
+msgstr "无法加载 %s"
+
+msgid "Port %s is already in use or out of range."
+msgstr "附加线路端口冲突或超出范围：%s"
+
+msgid "Ethernet device %s is unavailable or part of a bridge."
+msgstr "请选择存在且未加入网桥的以太网口：%s"
+
+msgid "VLAN ID %s is out of range or reserved by the hardware."
+msgstr "VLAN ID 越界或为硬件保留：%s"
+
+msgid "VLAN %s is already in use or its device name is too long."
+msgstr "VLAN 已占用或设备名过长：%s"
+
+msgid "Unknown access mode for the additional network."
+msgstr "未知的附加线路接入方式"
+
+msgid "Another interface or bridge already uses device %s."
+msgstr "设备已被其他接口或网桥使用：%s"
+
+msgid "Routing table %s is already in use."
+msgstr "附加线路路由表已被使用：%s"
+
+msgid "The firewall zone or interface is already in use."
+msgstr "防火墙区域或接口已被占用"
+
+msgid "Another network still uses %s."
+msgstr "其他网络仍在使用 %s"
+
+msgid "Unable to remove %s."
+msgstr "无法清理 %s"
+
+msgid "Configuration section %s already exists."
+msgstr "已有同名配置：%s"
+
+msgid "Unable to create %s."
+msgstr "无法创建 %s"
+
+msgid "Unable to configure %s."
+msgstr "无法配置 %s"
+
+msgid "Apply or revert pending changes to %s first."
+msgstr "请先应用或撤销待处理的 %s 更改"
+
+msgid "Unable to commit changes to %s."
+msgstr "无法提交 %s"
+
+msgid "An additional network already uses VLAN %s."
+msgstr "VLAN %s 已由附加线路使用"
+
+msgid "Failed to configure additional networks."
+msgstr "附加线路配置失败"
+
+msgid "Failed to reload the network. Apply the changes again."
+msgstr "附加线路网络重载失败，请重新应用"
+
+msgid "Failed to reload the firewall. Apply the changes again."
+msgstr "附加线路防火墙重载失败，请重新应用"
+
+msgid "Command failed: %s"
+msgstr "命令执行失败：%s"
+
+msgid "zte-iptv-ctl exited with code %d."
+msgstr "zte-iptv-ctl 退出码为 %d。"
+
+msgid "Remove the interface from its bridge first."
+msgstr "请先将该接口移出网桥。"
+
+msgid "Failed to restore the hybrid bridge. Apply the changes again."
+msgstr "恢复混合口网桥失败，请重新应用配置。"
+
+msgid "The MSD service script is missing."
+msgstr "未找到 MSD 服务脚本。"

@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Device Tree for China Unicom ZTE ZXHN G100L (vid=77, Wi-Fi 6 FTTR master).
+ *
+ * Verified from a live stock G100L unit (read-only shell inspection,
+ * Linux G100L 5.4.196 #6 SMP Fri Aug 30 09:07:13 CST 2024 aarch64):
+ *
+ *  - SoC / ID:  ZTE ZX279133 (dual Cortex-A53), /proc/capability/boardtype:
+ *               type=G100L, flag=1, vid=77 (0x4d), cpuname=ZX279133.
+ *               (/usr/pre_plugin/pre_CuInform_G100S)
+ *  - Memory:    512 MiB DDR @ 0x80000000:
+ *                 * 0x93000000..0x95000000  woe_ddr_reserved 32 MiB (MT7916 WOE)
+ *                 * 0x9ff70000..0xa0000000  secmon_reserved 576 KiB (patch=9ff70000)
+ *  - Flash:     256 MiB SPI-NAND HYF2GQ4UTACAE (flashid 01,25,01,25),
+ *               128 KiB PEB, 2 KiB page, 128 B OOB. Stock /proc/mtd:
+ *                 0x00000000..0x00300000  u-boot          3 MiB (RO)
+ *                 0x00300000..0x00500000  others          2 MiB (RO)
+ *                 0x00500000..0x00700000  parameter tags  2 MiB (RO)
+ *                 0x00700000..0x00900000  wlan            2 MiB (RO, MT7916 caldata + paramtag)
+ *                 0x00900000..0x01100000  usercfg         8 MiB (RO)
+ *                 0x01100000..0x01700000  preplugin       6 MiB (RO)
+ *                 0x01700000..0x04700000  kernel1        48 MiB (rootfs1=0x02ac0000)
+ *                 0x04700000..0x07700000  kernel2        48 MiB (rootfs2=0x03000000)
+ *                 0x07700000..0x08700000  framework      16 MiB
+ *                 0x08700000..0x09700000  framework1     16 MiB
+ *                 0x09700000..0x0ff00000  plugin_data   104 MiB
+ *                 0x0ff00000..0x10000000  bbt_reserved    1 MiB (RO)
+ *  - Ethernet:  /proc/capability/ethernetopt:
+ *                 eth0: 2500Mbps full, port 57, optical 0 (ZX279201 XMAC3)
+ *                 eth1..eth3: 1000Mbps full, ports 1..3, optical 0
+ *                 eth4: 2500Mbps full, port 4, optical 1 (FTTR downstream)
+ *               SSP0 silicon@0 uses spi-cpha @ 15 MHz (ZX279201 companion).
+ *               Stock modules load rlt8226b and zx279051.
+ *  - Upstream:  i2c-0 (14f03000.i2c, p0-6/p0-7, 100 kHz): 0x50/0x51/0x54,
+ *               tx-pwrdown-gpio = gpio2.2 (phandle 0x15 -> gpio@10d10080).
+ *               /tagparam holds both 1028 B bob_GN28L96_gpon.bin (ZTE_XGPON1ASY
+ *               / GN28L97 / 20240831h) and bob_GN28L96_epon.bin (ZTE_XEPON_ASY
+ *               / GN28L97 / 20240831h).
+ *  - FTTR:      i2c-1 (14f04000.i2c, p0-8/p0-9, 100 kHz): 0x24/0x54/0x60,
+ *               UX3326 module, 1344 B bob_ux3326.bin (ZTE_GPON_OLT_A- /
+ *               UX3326 1.0 / 20240831X).
+ *  - Wi-Fi 6:   MediaTek MT7916 DBDC (verified from /wlan/caldata 196608 B
+ *               header 0x7916 [16 79], /kmodule/mt7916.ko, /kmodule/wltbl.ko,
+ *               /etc/wireless/mt7916/, /etc/wireless/ated_ext_7916, and
+ *               /proc/capability/portinfo wifi=2). Dual PCIe0/1 + 32 MiB WOE
+ *               enabled.
+ *  - USB/VoIP:  Dual xHCI (usb3@15008000 & usb3@15010000, portinfo usb=2,
+ *               DT status="ok"); 1x POTS (slicinfo=3, tdm/dsp_dev/voip_codec).
+ *
+ * Candidate / unverified on real G100L hardware:
+ *  - Front-panel LEDs and reset button GPIOs below are carried over from the
+ *    vid=77 G7615V2 baseline (stock DT uses zxic,zx-leds / zxic,gpio-keys).
+ *  - Exact 2.5G C45 PHY ID (stock /sys/bus/mdio_bus/devices is empty;
+ *    alternate BOMs may ship ZX279051 instead of RTL8226B/RTL8221B).
+ *  - U-Boot env / FIT boot command (no UART inspected).
+ *  - Cold boot, persistent flash, rollback, and zwrt-ppu-selftest --all.
+ */
+/dts-v1/;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/input/input.h>
+#include "zx279133-xgpon-onu.dtsi"
+
+/ {
+	model = "ZTE ZXHN G100L (China Unicom)";
+	compatible = "zte,g100l-cu", "zte,zxhn-g100l-cu", "zte,zx279133";
+
+	/* Candidate: reset button GPIO carried over from vid=77 G7615V2. */
+	keys {
+		compatible = "gpio-keys";
+
+		button-reset {
+			label = "reset";
+			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+	};
+
+	aliases {
+		led-boot = &led_power;
+		led-failsafe = &led_power;
+		led-running = &led_power;
+		led-upgrade = &led_power;
+	};
+
+	/* Candidate: LED GPIOs carried over from vid=77 G7615V2. */
+	leds {
+		compatible = "gpio-leds";
+
+		led_power: led-power {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+			default-state = "on";
+		};
+
+		led-pon {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "pon";
+			gpios = <&gpio1 12 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-los {
+			color = <LED_COLOR_ID_RED>;
+			function = "los";
+			gpios = <&gpio1 11 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-wlan {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WLAN;
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "phy0tpt";
+			default-state = "off";
+		};
+
+		led-wps {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_WPS;
+			gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-usb {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_USB;
+			gpios = <&gpio0 13 GPIO_ACTIVE_LOW>;
+			linux,default-trigger = "usbport";
+			trigger-sources = <&usb2_port1>, <&usb3_port1>;
+			default-state = "off";
+		};
+
+		led-phone {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "phone";
+			gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan1 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "lan1";
+			gpios = <&gpio4 2 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan2 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "lan2";
+			gpios = <&gpio4 3 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan3 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "lan3";
+			gpios = <&gpio4 4 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-lan4 {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "lan4";
+			gpios = <&gpio4 5 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+
+		led-fttr {
+			color = <LED_COLOR_ID_GREEN>;
+			function = "fttr";
+			gpios = <&zx279201 1 GPIO_ACTIVE_LOW>;
+			default-state = "off";
+		};
+	};
+
+	reserved-memory {
+		/*
+		 * Dedicated 32 MiB window at 0x93000000 for MT7916 Wi-Fi WOE
+		 * offload (woe@19200000), matching vid=77 G7615V2.
+		 */
+		woe_ddr_reserved: buffer@93000000 {
+			reg = <0x0 0x93000000 0x0 0x02000000>;
+			no-map;
+		};
+
+		/* EL3 Secure Monitor / PSCI resident region (OEM patch=9ff70000). */
+		secmon_reserved: buffer@9ff70000 {
+			reg = <0x0 0x9ff70000 0x0 0x00090000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * Downstream FTTR mini-OLT UX3326 BoB I2C bus on p0-8 (gpio0.9 SCL) /
+	 * p0-9 (gpio0.10 SDA). Node name intentionally omits "pon" so upstream
+	 * zte_find_pon_i2c_bus() never confuses UX3326 with GN28L97.
+	 */
+	fttr_i2c: i2c-fttr-bob {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio0 10 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio0 9 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fttr_i2c_pins>;
+	};
+
+	soc {
+		bdinfo@0 {
+			compatible = "zxic,zx279133-board", "zxic,zx-board";
+			board_info_id = <0x4d>;
+			board_info_name = "G100L", "V1.0";
+			outerphy_desc_name = "", "phy_RTL8226", "";
+		};
+	};
+};
+
+/*
+ * Inherited vid=77 pad config for PON TX burst-enable (p2-2) plus GPIO mux
+ * for fttr_i2c (p0-8/p0-9).
+ */
+&pinctrl {
+	zte,pad-cfg = <0x6c 0x228a2890>;
+
+	fttr_i2c_pins: fttr-i2c-pins {
+		pins = "p0-8", "p0-9";
+		function = "gpio";
+	};
+};
+
+/* CPU DVFS uses only PWM0 (p0-13); release p0-8/p0-9 for fttr_i2c SCL/SDA. */
+&pwm_pins {
+	pins = "p0-13";
+};
+
+/* Both xHCI controllers are enabled in stock DT (portinfo usb=2). */
+&usb2 {
+	status = "okay";
+};
+
+&usb3 {
+	status = "okay";
+};
+
+/* Release p1-1 (gpio1.0) for MDIO0 2.5G PHY reset. */
+&ssp0_pins {
+	pins = "p1-0", "p1-2", "p1-3", "p1-4";
+};
+
+&ssp0 {
+	status = "okay";
+
+	zx279201: ethernet-switch@0 {
+		compatible = "zte,zx279201";
+		reg = <0>;
+		spi-max-frequency = <500000>;
+		spi-cpha;
+		zte,split-write;
+		zte,frame-gap-us = <12>;
+		zte,miniolt-enable;
+		zte,pon-serdes-profile-v2;
+		phy-handle = <&rtl8221b>;
+		gpio-controller;
+		#gpio-cells = <2>;
+		zte,fttr-i2c = <&fttr_i2c>;
+		ux3326-reset-gpios = <&zx279201 6 GPIO_ACTIVE_LOW>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* XMAC0: CPU-facing 10GBASE-R conduit to SoC XMAC0 (eth0). */
+			port@0 {
+				reg = <0>;
+				phy-mode = "10gbase-r";
+				fixed-link {
+					speed = <10000>;
+					full-duplex;
+				};
+			};
+
+			/* XMAC2: downstream FTTR mini-OLT internal PON channel. */
+			port@2 {
+				reg = <2>;
+				phy-mode = "10gbase-r";
+				status = "disabled";
+			};
+
+			/* XMAC3: 2.5G RTL8226B/RTL8221B user port (lan1). */
+			zx201_lan: port@3 {
+				reg = <3>;
+				label = "lan1";
+				phy-mode = "2500base-x";
+				phy-handle = <&rtl8221b>;
+			};
+		};
+	};
+};
+
+&mdio0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mdio0_pins>;
+	status = "okay";
+
+	reset-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
+	reset-delay-us = <50000>;
+	reset-post-delay-us = <300000>;
+
+	/*
+	 * Candidate C45 2.5GbE PHY at MDIO0 address 1 (if hardware ships
+	 * ZX279051 instead of RTL8226B/RTL8221B, switch compatible to
+	 * "ethernet-phy-id0000.84b9").
+	 */
+	rtl8221b: ethernet-phy@1 {
+		compatible = "ethernet-phy-ieee802.3-c45";
+		reg = <0x1>;
+	};
+};
+
+/* Keep MDIO1 disabled (p2-0 collides with candidate led-power gpio1.13). */
+&mdio1 {
+	status = "disabled";
+};
+
+&nppt {
+	label = "eth0";
+	zte,companion-port;
+	zte,companion-lan = <&zx201_lan>;
+	zte,companion-miniolt;
+	zte,companion-fttr;
+	phy-mode = "10gbase-r";
+
+	fixed-link {
+		speed = <10000>;
+		full-duplex;
+	};
+};
+
+&direct_ge_ports {
+	port@1 {
+		label = "lan2";
+	};
+
+	port@2 {
+		label = "lan3";
+	};
+
+	port@3 {
+		label = "lan4";
+	};
+};
+
+/* Verified via live DT: tx-pwrdown-gpio phandle 0x15 = gpio@10d10080 pin 2. */
+&pon_port {
+	txp-gpios = <&gpio2 2 GPIO_ACTIVE_LOW>;
+};
+
+&spifc {
+	spi-max-frequency = <50000000>;
+	status = "okay";
+
+	flash@0 {
+		compatible = "spi-nand";
+		reg = <0>;
+		partitions-only;
+		spi-max-frequency = <50000000>;
+		spi-tx-bus-width = <1>;
+		spi-rx-bus-width = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "u-boot";
+				reg = <0x00000000 0x00300000>;
+				read-only;
+			};
+
+			partition@300000 {
+				label = "others";
+				reg = <0x00300000 0x00200000>;
+				read-only;
+			};
+
+			partition@500000 {
+				label = "parameter tags";
+				reg = <0x00500000 0x00200000>;
+				read-only;
+			};
+
+			partition@700000 {
+				label = "wlan";
+				reg = <0x00700000 0x00200000>;
+				read-only;
+			};
+
+			partition@900000 {
+				label = "usercfg";
+				reg = <0x00900000 0x00800000>;
+				read-only;
+			};
+
+			partition@1100000 {
+				label = "preplugin";
+				reg = <0x01100000 0x00600000>;
+				read-only;
+			};
+
+			partition@1700000 {
+				label = "kernel";
+				reg = <0x01700000 0x01000000>;
+				/* Keep read-only until U-Boot bootcmd & flash rollback are verified */
+				read-only;
+			};
+
+			partition@2700000 {
+				compatible = "linux,ubi";
+				label = "ubi";
+				reg = <0x02700000 0x0d800000>;
+				/* Keep read-only until U-Boot bootcmd & flash rollback are verified */
+				read-only;
+			};
+
+			partition@ff00000 {
+				label = "bbt_reserved";
+				reg = <0x0ff00000 0x00100000>;
+				read-only;
+			};
+		};
+	};
+};
+
+&msi0 {
+	status = "okay";
+};
+
+&pcie0 {
+	status = "okay";
+};
+
+&msi1 {
+	status = "okay";
+};
+
+&pcie1 {
+	status = "okay";
+};
+
+&woe {
+	memory-region = <&woe_ddr_reserved>;
+	status = "okay";
+};

@@ -55,7 +55,37 @@ zwrt-ppu-selftest --toggle-test   # Lossless runtime NPU-SQM (zfp-sqm) hook arm/
 
 ---
 
-## 3. One-Command Issue Collector & Privacy Redaction Rules
+## 3. LuCI / rpcd Runtime Failure: `RPCError ... luci/getFeatures ... -32000: Object not found`
+
+An `RPC call to luci/getFeatures failed with error -32000: Object not found` error on the LuCI page usually means the backend `rpcd` did not register the `luci` object with `ubus`, or `rpcd` exited and fell into a procd crash loop; it is not caused by a broken LuCI frontend or theme. Check in this order:
+
+```bash
+ps w | grep '[r]pcd'                 # expect one procd-managed /sbin/rpcd instance
+ubus list | grep '^luci'             # expect luci, luci-rpc and installed plugin objects
+logread | grep -E 'procd.*rpcd|rpcd' | tail -n 50
+ubus call luci getFeatures           # should return the features JSON
+```
+
+If multiple `/sbin/rpcd` processes are present, remove manually started instances and restart the procd-managed service:
+
+```bash
+/etc/init.d/rpcd stop
+killall rpcd 2>/dev/null             # clean up leftover manual instances
+/etc/init.d/rpcd start
+sleep 1
+ps w | grep '[r]pcd'
+ubus call luci getFeatures
+```
+
+Notes:
+
+- `rpcd` only accepts `-s <socket>` and `-t <timeout>`. Do not start it with `/sbin/rpcd -f -l 7` for debugging: that does not enable a foreground debug mode and starts an extra `rpcd` beside the procd-managed instance.
+- When multiple `rpcd` processes register the same ubus object name, the log shows `Unable to register ubus object luci: Invalid argument` (`ubusd` rejects duplicate object paths with `UBUS_STATUS_INVALID_ARGUMENT`). This is a consequence of duplicate instances, not corruption of `/usr/share/rpcd/ucode/luci` or `rpcd-mod-luci`.
+- If `Instance rpcd::instance1 ... in a crash loop` persists after returning to a single instance, keep the full `logread -e rpcd` output and open an Issue.
+
+---
+
+## 4. One-Command Issue Collector & Privacy Redaction Rules
 
 When filing an Issue, state your **device model, firmware revision, network topology (e.g., XG-PON PPPoE routing vs. L2 bridge, whether SQM / Prism / Wi-Fi are enabled), and exact reproduction steps**, and attach the output of:
 

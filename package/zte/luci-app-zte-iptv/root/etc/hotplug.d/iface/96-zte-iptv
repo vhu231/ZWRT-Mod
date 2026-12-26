@@ -1,6 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 # Hotplug sync for zte_iptv interfaces (rp_filter=0 + table 108 leak-guard/connected/static routes + daemon reload)
+# Also keeps the A+B hybrid br-lan VLAN filtering alive across netifd ifup/ifupdate.
+
+# A+B hybrid port: br-lan is rebuilt by netifd on reload, so re-apply the
+# runtime-only bridge VLAN / snooping / nft state as soon as lan comes back.
+if [ "${INTERFACE:-}" = "lan" ]; then
+	case "${ACTION:-}" in
+		ifup|ifupdate)
+			[ "$(uci -q get zte_iptv.main.enabled 2>/dev/null)" = "1" ] || exit 0
+			[ "$(uci -q get zte_iptv.main.mode 2>/dev/null)" = "ipoe_bridge_hybrid" ] || exit 0
+			[ ! -e /var/run/zte-iptv/hybrid-applying ] || exit 0
+			( sleep 1; /usr/sbin/zte-iptv-ctl hybrid-sync >/dev/null 2>&1 ) &
+			;;
+	esac
+	exit 0
+fi
 
 case "${ACTION:-}" in
 	ifup|ifdown) ;;

@@ -1,8 +1,8 @@
-# Flashing Safety Rules, Partition Schemes & 33-Board Index
+# Flashing Safety Rules, Partition Schemes & 34-Board Index
 
 [简体中文](README.md) | **English** · [Back to Project Root](../../README.en.md) · [Documentation](../README.en.md)
 
-This directory covers **UART-TTL safety precautions, the five bootloader/partition schemes, and per-board flashing guides** for all **33 supported boards**.
+This directory covers **UART-TTL safety precautions, the five bootloader/partition schemes, and per-board flashing guides** for all **34 supported boards**.
 
 > [!WARNING]
 > **Five Mandatory Safety Rules Before Flashing**
@@ -19,16 +19,16 @@ This directory covers **UART-TTL safety precautions, the five bootloader/partiti
 | Scheme | Example Boards | Edit U-Boot `env`? | How It Works |
 | :--- | :--- | :--- | :--- |
 | **1. Vendor Dual-Slot**<br>*(`vendor-dualslot`)* | `SR1010`, `SR7420` | **No** | Preserves stock A/B firmware slots and `Plugin/.owrt` overlay. `SR1010` switches freely with stock; `SR7420` flashes Slot B from stock Slot A via `/bin/fw_flashing -f` with automatic rollback |
-| **2. Stock `zxboot-ubi`** | `SG350H`, `HX5-9saLite`, `SK-D840N`, `SK-D841N`, `SK-D847N`, `DCMG150` (plus RAM-only `FXM6000`, `SG659HZ`) | **No** | Compatible with stock `zxboot`: boots a `0x99999999`-wrapped pure-FIT `kernel1` slot (matching `#conf@<ZXICVID>`), with remaining writable flash concatenated into dynamic UBI |
+| **2. Stock `zxboot-ubi`** | `SG350H`, `HX5-9saLite`, `SK-D840N`, `SK-D841N`, `SK-D847N`, `SK-D849L`, `DCMG150` (plus RAM-only `FXM6000`, `SG659HZ`) | **No** | Compatible with stock `zxboot`: boots a `0x99999999`-wrapped pure-FIT `kernel1` slot (matching `#conf@<ZXICVID>`), with remaining writable flash concatenated into dynamic UBI |
 | **3. Standard `nand-ubi`** | `SR1010 Max`, `SG651H`, `F7005MV3/TV3`, `F7015MV3/TV3/UV3b`, `F7615MV3/MV30/UV3b`, `G7615AV5`, `G7615V2`, `G7715V5`, `SK-D849N CU`, `SK-D840L`, `HX5-FM1Pro`, `G100P-17N3 (256M)` | **Yes (`bootcmd`/`mtdparts`)**<br>*(except SR1010 Max)* | Keeps factory calibration partitions read-only and merges remaining flash into raw FIT `kernel` + shared `linux,ubi` (no stock fallback slot remains; keep backups) |
 | **4. Syzygy Dual-UBI**<br>*(`prod-single-104`)* | `G7615` (V1), `G7615A` | Requires **Syzygy U-Boot** | `ZX279132` quad-core layout: `13M` RO factory guard + `12M` 64-bit FIT `kernel` + `1M` `bootmeta` + `104M` `rootfs` UBI + `125M` `rootfs_data` UBIFS (`platform.sh` refuses flashing if `mtd0` still runs stock U-Boot 2016.01) |
 | **5. RAM-Boot Testing**<br>*(`IMAGES :=`)* | `FXM6000`, `SG659HZ`, `G100S-17N3`, `G7611V2`, `Ruijie T60G` | **Does not write flash** | Builds `*-initramfs.itb` only for non-destructive UART + TFTP boot in RAM; power-cycling returns to stock firmware |
 
 ---
 
-## 2. 33-Board Flashing Index
+## 2. 34-Board Flashing Index
 
-> Status badges: <kbd>🟢 Verified</kbd> (15) · <kbd>🟡 Partial</kbd> (6) · <kbd>🔵 Testing</kbd> (7) · <kbd>🧪 RAM-only</kbd> (5)
+> Status badges: <kbd>🟢 Verified</kbd> (15) · <kbd>🟡 Partial</kbd> (6) · <kbd>🔵 Testing</kbd> (8) · <kbd>🧪 RAM-only</kbd> (5)
 
 ### 2.1 Ethernet & Wi-Fi 7 Routers (4 Boards, No Fiber Port)
 
@@ -55,13 +55,14 @@ This directory covers **UART-TTL safety precautions, the five bootloader/partiti
 | **ZTE ZXHN F7015UV3b** *(CU `vid=80`)* | `zte_f7015uv3b` | <kbd>🔵 Testing</kbd> | `nand-ubi` env-switch (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-f7015uv3b.md](ttl-flash-f7015uv3b.md) |
 | **STAR SG651H** | `star_sg651h` | <kbd>🟢 Verified</kbd> | `nand-ubi` (`12M @0x200000 + 224M UBI`) | `sysupgrade.bin` + `initramfs.itb` | Standard `nand-ubi` flow (keeps OEM `usercfg`/`parameter tags` RO) |
 
-### 2.3 Wi-Fi 6 / Wi-Fi 7 PON & FTTR Gateways (17 Boards, `ZX279133` & `ZX279132`)
+### 2.3 Wi-Fi 6 / Wi-Fi 7 PON & FTTR Gateways (18 Boards, `ZX279133` & `ZX279132`)
 
 | Model | Target Profile | Status | Flash / Boot Scheme | Default Artifacts | Guide |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **ZTE ZXHN G7615AV5** *(FTTR `vid=104`)* | `zte_g7615av5` | <kbd>🟢 Verified</kbd> | `nand-ubi` env-switch (`16M @0x1700000 + 217M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-g7615av5.md](ttl-flash-g7615av5.md) |
 | **ZTE ZXHN F7615MV3** *(CMCC `vid=29`)* | `zte_f7615mv3` | <kbd>🟢 Verified</kbd> | `nand-ubi` env-switch (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-f7615mv3.md](ttl-flash-f7615mv3.md) |
 | **Skyworth SK-D847N** *(CMCC `vid=2`)* | `skyworth_sk-d847n` | <kbd>🟢 Verified</kbd> | `zxboot-ubi` zero-env (`32M + 196M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-sk-d847n.md](ttl-flash-sk-d847n.md) |
+| **Skyworth SK-D849L** *(CMCC `vid=0 / TDY09`)* | `skyworth_sk-d849l` | <kbd>🔵 Testing</kbd> | `zxboot-ubi` zero-env (`32M + 196M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-sk-d849l.md](ttl-flash-sk-d849l.md) |
 | **ZTE ZXHN G7615A** *(`ZX279132` dual-BoB `vid=139`)* | `zte_g7615a` | <kbd>🟢 Verified</kbd> | Syzygy `prod-single-104` (`12M + 104M + 125M`) | `sysupgrade.bin` + `initramfs.itb` | Syzygy flow: [ttl-flash-g7615.md](ttl-flash-g7615.md) |
 | **ZTE ZXHN F7615MV30** *(CMCC `vid=83`)* | `zte_f7615mv30` | <kbd>🟢 Verified</kbd> | `nand-ubi` env-switch (`16M @0x1700000 + 217M UBI`) | `sysupgrade.bin` + `initramfs.itb` | Sister flow: [ttl-flash-f7615mv3.md](ttl-flash-f7615mv3.md) (no trailing BBT partition) |
 | **ZTE ZXHN G7715V5** *(CMCC Wi-Fi 7 FTTR)* | `zte_g7715v5` | <kbd>🟡 Partial</kbd> | `nand-ubi` env-switch (`16M @0x1700000 + 217M UBI`) | `sysupgrade.bin` + `initramfs.itb` | [ttl-flash-g7715v5.md](ttl-flash-g7715v5.md) |

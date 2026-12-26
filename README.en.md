@@ -27,12 +27,12 @@ Contents: [Features](#features) · [Supported Devices](#supported-devices) · [Q
 
 ## Supported Devices
 
-The `next` branch currently supports **32 board profiles**. Check the **Status** and **Flashing Method** columns before building or flashing:
+The `next` branch currently supports **35 board profiles**. Check the **Status** and **Flashing Method** columns before building or flashing:
 
-- <kbd>🟢 Verified</kbd> **(13 boards)**: Ready for daily persistent flash use. Configuration survives power cycles, and core Ethernet, PON (or DSA switch), and Wi-Fi paths are tested on real hardware.
+- <kbd>🟢 Verified</kbd> **(15 boards)**: Ready for daily persistent flash use. Configuration survives power cycles, and core Ethernet, PON (or DSA switch), and Wi-Fi paths are tested on real hardware.
 - <kbd>🟡 Partial</kbd> **(6 boards)**: Persistent boot or primary functions work on hardware, with specific peripherals still under repair or extra build requirements noted inline.
-- <kbd>🔵 Testing</kbd> **(7 boards)**: Builds a flashable `sysupgrade.bin` based on verified OEM partition layouts and hardware dumps; community test reports are welcome.
-- <kbd>🧪 RAM-only</kbd> **(6 boards)**: Persistent flashing is intentionally disabled (`IMAGES :=`) for safety. Only `initramfs.itb` is built for temporary UART + TFTP boot in RAM; power-cycling returns cleanly to stock firmware.
+- <kbd>🔵 Testing</kbd> **(9 boards)**: Builds a flashable `sysupgrade.bin` based on verified OEM partition layouts and hardware dumps; community test reports are welcome.
+- <kbd>🧪 RAM-only</kbd> **(5 boards)**: Persistent flashing is intentionally disabled (`IMAGES :=`) for safety. Only `initramfs.itb` is built for temporary UART + TFTP boot in RAM; power-cycling returns cleanly to stock firmware.
 
 > **Important Notes**:
 > 1. Analog **telephone ports (POTS / VoIP) are not supported** on any model.
@@ -63,7 +63,7 @@ The `next` branch currently supports **32 board profiles**. Check the **Status**
 | **ZTE ZXHN F7015UV3b**<br>*(CU `vid=80`)* | `zte_f7015uv3b` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`RTL8221B/8226B/ZX279051`) + 3× 1G + Dual USB | <kbd>🔵 Testing</kbd><br>TTL flash with U-Boot env change (`16M @0x1700000 + 216M UBI`) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-f7015uv3b.md) |
 | **STAR SG651H** | `star_sg651h` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | 10G XG-PON (`UX3361`) + 1× 2.5G (`YT8821`) + 3× 1G | <kbd>🟢 Verified</kbd><br>Hardware-verified (`12M @0x200000 + 224M UBI`; keeps OEM `usercfg`/`parameter tags` RO) | `sysupgrade.bin` + `initramfs.itb`<br>[Flashing overview](docs/flashing/README.en.md) |
 
-### 3. Wi-Fi 6 / Wi-Fi 7 PON & FTTR Gateways (18 Boards, `ZX279133` 2-Core & `ZX279132` 4-Core)
+### 3. Wi-Fi 6 / Wi-Fi 7 PON & FTTR Gateways (19 Boards, `ZX279133` 2-Core & `ZX279132` 4-Core)
 
 | Model | Target Profile | SoC / RAM / Flash | Optical, Ethernet, Wi-Fi & FTTR Hardware | Status & Notes | Artifacts & Flashing |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -71,6 +71,7 @@ The `next` branch currently supports **32 board profiles**. Check the **Status**
 | **ZTE ZXHN F7615MV3**<br>*(CMCC `vid=29`)* | `zte_f7615mv3` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`RTL8221B/8226B`) + 3× 1G + Dual USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 Verified</kbd><br>Tested across both 128B & 256B OOB SPI-NAND batches; PON O5, 2.5G, Wi-Fi, and USB verified | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-f7615mv3.md) |
 | **ZTE ZXHN F7615TV3**<br>*(CT `vid=142`)* | `zte_f7615tv3` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`ZX279051`/`RTL8221B`) + 3× 1G + USB + **Wi-Fi 6** (`MT7916`) | <kbd>🔵 Testing</kbd><br>Board DTS verified on live hardware for 5 front-panel LEDs & RESET key; donor `wlan` calibration dump needed to bring up Wi-Fi on the tested unit | `sysupgrade.bin` + `initramfs.itb`<br>[Flashing overview](docs/flashing/README.en.md) |
 | **Skyworth SK-D847N**<br>*(CMCC `vid=2`)* | `skyworth_sk-d847n` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 1× 2.5G (`RTL8221B`) + 3× 1G + Dual USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 Verified</kbd><br>TTL flash without U-Boot env edits (`zxboot-ubi`, 196M UBI) | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-sk-d847n.md) |
+| **Skyworth SK-D849L**<br>*(CMCC `vid=0 / TDY09`)* | `skyworth_sk-d849l` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | Adaptive 10G PON + 4× 1G (internal GE PHYs, no 2.5G) + 1× USB 3.0 + 1× USB 2.0 + **Wi-Fi 6** (`MT7916`) | <kbd>🔵 Testing</kbd><br>TTL flash without U-Boot env edits (`zxboot-ubi`, 196M UBI); verified on hardware 2026-12-26: 4x 1G, dual-band MT7916, dual USB, 196M UBI OK; live fiber PON registration/dial-up pending | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-sk-d849l.md) |
 | **ZTE ZXHN G7615A**<br>*(CMCC/CU `vid=139`)* | `zte_g7615a` | **ZX279132 (4-core)**<br>512M / 256M SPI-NAND | Dual-BoB PON (`GN28L95+GN25L95`) + 1× 2.5G + 3× 1G + Dual USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 Verified</kbd><br>Persistent flash via Syzygy dual-UBI, Wi-Fi, and USB verified (external FPGA FTTR port unsupported) | `sysupgrade.bin` + `initramfs.itb`<br>[Syzygy guide](docs/flashing/ttl-flash-g7615.md) |
 | **ZTE ZXHN F7615MV30**<br>*(CMCC `vid=83`)* | `zte_f7615mv30` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | 10G XG-PON + 1× 2.5G (`RTL8221B`) + 3× 1G + Dual USB + **Wi-Fi 6** (`MT7916`) | <kbd>🟢 Verified</kbd><br>Persistent cold boot, live fiber XG-PON O5 registration, 2.5G/1G ports, Wi-Fi 6, and Dual USB all verified | `sysupgrade.bin` + `initramfs.itb`<br>[Flashing overview](docs/flashing/README.en.md) |
 | **ZTE ZXHN G7715V5**<br>*(CMCC Wi-Fi 7 FTTR)* | `zte_g7715v5` | ZX279133 (2-core)<br>512M / 256M SPI-NAND | 10G PON + 1× 2.5G (`ZX279201`+`RTL8221B`) + 3× 1G + Dual USB + **Wi-Fi 7** (`QCN9224`) | <kbd>🟡 Partial</kbd><br>Persistent flash, XG-PON PPPoE, and Dual USB work; **`QCN9224` Wi-Fi 7 AP and downlink FTTR are currently broken / WIP** | `sysupgrade.bin` + `initramfs.itb`<br>[TTL guide](docs/flashing/ttl-flash-g7715v5.md) |
@@ -126,7 +127,7 @@ Detailed guides and technical references are organized by topic under [`docs/`](
 
 | Directory | English Docs | 中文文档 | Contents |
 | :--- | :--- | :--- | :--- |
-| **`docs/flashing/`** | [Flashing Safety & 32-Board Index](docs/flashing/README.en.md) | [刷机安全须知与 32 款机型刷机总表](docs/flashing/README.md) | 3.3V UART-TTL safety rules, comparison of the 5 partition schemes, and 21 per-board flashing guides |
+| **`docs/flashing/`** | [Flashing Safety & 33-Board Index](docs/flashing/README.en.md) | [刷机安全须知与 33 款机型刷机总表](docs/flashing/README.md) | 3.3V UART-TTL safety rules, comparison of the 5 partition schemes, and 22 per-board flashing guides |
 | **`docs/build-and-packages/`** | [Build Guide](docs/build-and-packages/build-guide.en.md) · [Packages Matrix](docs/build-and-packages/packages-matrix.en.md) | [编译指南](docs/build-and-packages/build-guide.md) · [内置软件包与插件说明](docs/build-and-packages/packages-matrix.md) | Build dependencies, board-specific flags, default kernel/userspace drivers, and optional LuCI apps |
 | **`docs/diagnostics/`** | [Self-Test & Troubleshooting](docs/diagnostics/selftest-and-troubleshooting.en.md) | [硬件自检、常见排障与提单指南](docs/diagnostics/selftest-and-troubleshooting.md) | `zwrt-ppu-selftest` 9-domain guide, PON/Wi-Fi/SQM diagnostic CLI tools, and log redaction checklist |
 | **`docs/architecture/`** | [Hardware Offload & `ZFP V4.0` Spec](docs/architecture/zfp-v4-acceleration.en.md) | [硬件加速架构与 `ZFP V4.0` 微码表](docs/architecture/zfp-v4-acceleration.md) | 3-layer hardware flow offload internals, PPU instruction SRAM address table, and subsystem specs |

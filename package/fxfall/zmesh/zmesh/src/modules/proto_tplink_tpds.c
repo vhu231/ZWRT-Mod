@@ -3475,30 +3475,57 @@ static void tp_parse_mapd_json(const struct zmesh_mod_host_api *host,
 			       struct tp_peer_ctx *peer,
 			       const struct tp_jval *root)
 {
+	static const struct {
+		const char *key;
+		const char *band;
+		const char *vrole;
+	} mapd_lists[] = {
+		{ "wlan_sta_list_2g", "2.4G", "main" },
+		{ "wlan_sta_list_5g", "5G", "main" },
+		{ "wlan_sta_list_5g2", "5G", "main" },
+		{ "wlan_sta_list_guest", "2.4G", "guest" },
+		{ "wlan_sta_list_guest_5g", "5G", "guest" },
+	};
 	struct tp_jval md = *root, tmp;
 	uint64_t now_ms = tp_now_ms(host);
 	size_t i, reported = 0U;
+	bool has_list_key = false;
 
 	if (tp_js_obj_get(root, "mapd", &tmp) && tmp.type == '{')
 		md = tmp;
 	if (md.type != '{')
 		return;
 
+	for (i = 0U; i < sizeof(mapd_lists) / sizeof(mapd_lists[0]); ++i) {
+		if (tp_js_obj_get(&md, mapd_lists[i].key, &tmp)) {
+			has_list_key = true;
+			break;
+		}
+	}
+	if (!has_list_key)
+		return;
+
 	for (i = 0U; i < TP_MAX_STA_CACHE; ++i)
 		peer->sta_cache[i].from_mapd = false;
 
-	tp_ingest_mapd_list(host, peer, &md, "wlan_sta_list_2g", "2.4G", "main", now_ms, &reported);
-	tp_ingest_mapd_list(host, peer, &md, "wlan_sta_list_5g", "5G", "main", now_ms, &reported);
-	tp_ingest_mapd_list(host, peer, &md, "wlan_sta_list_5g2", "5G", "main", now_ms, &reported);
-	tp_ingest_mapd_list(host, peer, &md, "wlan_sta_list_guest", "2.4G", "guest", now_ms, &reported);
-	tp_ingest_mapd_list(host, peer, &md, "wlan_sta_list_guest_5g", "5G", "guest", now_ms, &reported);
+	for (i = 0U; i < sizeof(mapd_lists) / sizeof(mapd_lists[0]); ++i)
+		tp_ingest_mapd_list(host, peer, &md, mapd_lists[i].key,
+				    mapd_lists[i].band, mapd_lists[i].vrole,
+				    now_ms, &reported);
 
-	peer->has_mapd_seen = true;
-	peer->last_mapd_ms = now_ms;
+	if (reported > 0U) {
+		peer->has_mapd_seen = true;
+		peer->last_mapd_ms = now_ms;
+	}
 
-	if (host && host->prune_node_clients)
+	/* Only prune OEM_WIFI if mapd has actually provided stations on this peer,
+	 * and apply a 45s grace window so stations freshly refreshed by hosts_info
+	 * (~24s cycle) or 1905 metrics are not transiently wiped when mapd omits them. */
+	if (peer->has_mapd_seen && host && host->prune_node_clients) {
+		uint64_t cutoff_ms = (now_ms > 45000ULL) ? (now_ms - 45000ULL) : 0ULL;
 		host->prune_node_clients(host->host_ctx, peer->al_mac,
-					 ZMESH_CLI_SRC_OEM_WIFI, now_ms);
+					 ZMESH_CLI_SRC_OEM_WIFI, cutoff_ms);
+	}
 }
 
 static void tp_ingest_host_entry(const struct zmesh_mod_host_api *host,

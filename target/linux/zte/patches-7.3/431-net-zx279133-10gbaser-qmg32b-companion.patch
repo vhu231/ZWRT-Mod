@@ -59,7 +59,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  static inline bool zx279133_is_pon_hw_port(const struct zx279133_eth *eth,
  					   u8 hw_port)
  {
-@@ -1625,6 +1645,7 @@
+@@ -1627,6 +1647,7 @@
  				    unsigned int smac_idx);
  void zx279133_xmac_stats_work(struct work_struct *work);
  
@@ -67,7 +67,7 @@ Boards without these DT properties see zero behavioral or ERAM/PPU change.
  int zx279133_hardware_prepare(struct zx279133_eth *eth);
  int zx279133_vlan_config_sync(struct zx279133_eth *eth,
  			      const unsigned long *vids);
-@@ -1633,6 +1654,8 @@
+@@ -1635,6 +1656,8 @@
  			    u16 vid, bool add);
  void zx279133_hardware_unprepare(struct zx279133_eth *eth);
  void zx279133_shutdown(struct zx279133_eth *eth);

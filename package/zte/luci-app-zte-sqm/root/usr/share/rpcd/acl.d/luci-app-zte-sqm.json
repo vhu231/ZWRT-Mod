@@ -1,6 +1,6 @@
 {
 	"luci-app-zte-sqm": {
-		"description": "Control ZX279133/ZX279132 NPU SQM v5, external OAF rule packages, low-wear daily MAC behavior telemetry, and scheduled MAC policies",
+		"description": "Control ZX279133/ZX279132 NPU SQM: read status/audit/alerts, apply config, manage hardware limits and external rule packages",
 		"read": {
 			"cgi-io": [
 				"exec",
@@ -18,10 +18,19 @@
 				"luci-rpc": [
 					"getNetworkDevices",
 					"getHostHints"
+				],
+				"session": [
+					"get"
 				]
 			},
 			"file": {
 				"/usr/sbin/sqm-npu-ctl status": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl history": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl alerts": [
 					"exec"
 				],
 				"/usr/sbin/sqm-npu-ctl mac-snap": [
@@ -31,6 +40,9 @@
 					"exec"
 				],
 				"/usr/sbin/sqm-npu-ctl connections": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl app-limit list": [
 					"exec"
 				],
 				"/etc/sqm-npu/custom_oaf.cfg": [
@@ -48,9 +60,6 @@
 				"/tmp/dhcp.leases": [
 					"read",
 					"stat"
-				],
-				"/usr/sbin/sqm-npu-ctl app-limit list": [
-					"exec"
 				]
 			},
 			"uci": [
@@ -74,10 +83,91 @@
 				]
 			},
 			"file": {
-				"/usr/sbin/sqm-npu-ctl": [
+				"/usr/sbin/sqm-npu-ctl apply": [
 					"exec"
 				],
-				"/usr/sbin/sqm-npu-ctl *": [
+				"/usr/sbin/sqm-npu-ctl apply *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl oaf-reload": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl oaf-reload *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl oaf-install *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl set-weights *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl flow-limit set *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl flow-limit del *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl flow-limit clear": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl flow-limit clear *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl app-limit set *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl app-limit del *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl app-limit clear": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl app-limit clear *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl host-limit set *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl host-limit del *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl host-limit clear": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl host-limit clear *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl unlearn *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl whitelist-add *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl whitelist-del *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl reset-stats": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl reset-stats *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl mac-clear *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl hist-flush *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl hist-clear *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl sync-mac-policy *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl history-rollback *": [
+					"exec"
+				],
+				"/usr/sbin/sqm-npu-ctl alerts-ack *": [
 					"exec"
 				],
 				"/etc/sqm-npu/custom_oaf.cfg": [
@@ -90,9 +180,6 @@
 					"write"
 				],
 				"/etc/init.d/sqm-npu": [
-					"exec"
-				],
-				"/etc/init.d/sqm-npu *": [
 					"exec"
 				],
 				"/etc/init.d/sqm-npu enable": [

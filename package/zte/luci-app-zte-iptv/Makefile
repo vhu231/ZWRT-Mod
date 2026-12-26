@@ -2,12 +2,12 @@
 include $(TOPDIR)/rules.mk
 
 LUCI_TITLE:=LuCI Support for ZTE Dedicated IPTV (Bridge / Pure-fw4 OMCProxy / MSD Hub)
-LUCI_DEPENDS:=+luci-base +zte-iptv-omcproxy +zte-iptv-msd
+LUCI_DEPENDS:=+luci-base +zte-iptv-omcproxy +zte-iptv-msd +kmod-nft-bridge
 LUCI_PKGARCH:=all
 
 PKG_NAME:=luci-app-zte-iptv
 PKG_VERSION:=2.0.0
-PKG_RELEASE:=21
+PKG_RELEASE:=23
 PKG_LICENSE:=GPL-2.0-only
 
 define Package/luci-app-zte-iptv/prerm

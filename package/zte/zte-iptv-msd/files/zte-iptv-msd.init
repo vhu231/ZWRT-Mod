@@ -53,7 +53,7 @@ is_public_wan_dev() {
 }
 
 resolve_auto_mcast_dev() {
-	local dev="" mode=""
+	local dev="" mode="" vid=""
 	[ "$(uci -q get zte_iptv.main.enabled 2>/dev/null || echo 0)" = "1" ] || return 0
 	if uci -q get network.zte_iptv_mcast >/dev/null 2>&1; then
 		dev="$(resolve_dev_from_token zte_iptv_mcast || true)"
@@ -67,6 +67,18 @@ resolve_auto_mcast_dev() {
 	if [ "$mode" = "ipoe_bridge" ] && [ -d /sys/class/net/br-iptv ]; then
 		printf 'br-iptv'
 		return 0
+	fi
+	if [ "$mode" = "ipoe_bridge_hybrid" ]; then
+		vid="$(uci -q get zte_iptv.main.vlan_id 2>/dev/null || true)"
+		case "$vid" in
+			''|*[!0-9]*) ;;
+			*)
+				if [ -d "/sys/class/net/br-lan.$vid" ]; then
+					printf 'br-lan.%s' "$vid"
+					return 0
+				fi
+				;;
+		esac
 	fi
 	return 0
 }
@@ -142,26 +154,134 @@ write_fw4_input_hook() {
 	mv -f "$tmp_in" "$NFT_HOOK_IN"
 }
 
+# Additional multicast-only receivers use existing, independently firewalled
+# network interfaces. Never fall back to the default route or a wildcard bind.
+extra_source() {
+	local section="$1" mode port
+	config_get mode "$section" access existing
+	case "$mode" in
+		existing) config_get src "$section" mcast_iface ;;
+		physical|vlan)
+			config_get port "$section" port
+			src="msdx_$port"
+			;;
+		*) src="" ;;
+	esac
+}
+
+extra_trigger() {
+	local section="$1" enabled net src upstream
+	config_get_bool enabled "$section" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	if [ -z "$watch_lan" ]; then
+		procd_add_interface_trigger "interface.*" lan /etc/init.d/zte-iptv-msd reload
+		watch_lan=1
+	fi
+	extra_source "$section"
+	config_get upstream "$section" igmp_iface
+	for net in "$src" "$upstream"; do
+		case "$net" in ''|*[!a-zA-Z0-9_]*) continue ;; esac
+		procd_add_interface_trigger "interface.*" "$net" /etc/init.d/zte-iptv-msd reload
+	done
+}
+
+extra_device() {
+	local net="$1" expected="${2:-}" dev
+	case "$net" in ''|wan|wan6|lan|loopback|*[!a-zA-Z0-9_]*) return 1 ;; esac
+	if [ -n "$expected" ]; then
+		# DHCP may still be pending. Bind only the exact device we created.
+		[ "$(uci -q get "network.$net.msd_owner")" = zte_msd ] || return 1
+		network_get_physdev dev "$net" || return 1
+		[ "$dev" = "$expected" ] && [ -d "/sys/class/net/$dev" ] || return 1
+	else
+		network_get_device dev "$net" || return 1
+	fi
+	[ -n "$dev" ] && [ "$dev" != "$lan_device" ] && [ "$dev" != lo ] || return 1
+	is_public_wan_dev "$dev" && return 1
+	printf '%s' "$dev"
+}
+
+configure_receiver_sysctls() {
+	local rcvbuf_kb="$1" rmem_need cur_rmem d
+	shift
+	[ -w /proc/sys/net/ipv4/igmp_max_memberships ] && echo 256 > /proc/sys/net/ipv4/igmp_max_memberships 2>/dev/null || true
+	rmem_need=$((rcvbuf_kb * 1024 * 2))
+	if [ -w /proc/sys/net/core/rmem_max ]; then
+		cur_rmem="$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)"
+		[ "$cur_rmem" -lt "$rmem_need" ] && echo "$rmem_need" > /proc/sys/net/core/rmem_max 2>/dev/null || true
+	fi
+	if [ -w /proc/sys/net/core/wmem_max ]; then
+		cur_rmem="$(cat /proc/sys/net/core/wmem_max 2>/dev/null || echo 0)"
+		[ "$cur_rmem" -lt "$rmem_need" ] && echo "$rmem_need" > /proc/sys/net/core/wmem_max 2>/dev/null || true
+	fi
+	for d in default "$@"; do
+		[ -n "$d" ] && [ -w "/proc/sys/net/ipv4/conf/$d/rp_filter" ] && \
+			echo 0 > "/proc/sys/net/ipv4/conf/$d/rp_filter" 2>/dev/null || true
+	done
+}
+
+start_extra() {
+	local section="$1" enabled port src upstream mdev idev token mode parent vid expected=""
+	config_get_bool enabled "$section" enabled 0
+	[ "$enabled" = 1 ] || return 0
+	config_get port "$section" port
+	case "$port" in ''|0*|*[!0-9]*|??????*) port=0 ;; esac
+	if [ "$port" -lt 1024 ] || [ "$port" -gt 65535 ]; then
+		logger -t zte-iptv-msd -p daemon.warn "Skipping $section: invalid extra port"
+		return 0
+	fi
+	case " $used_ports " in
+		*" $port "*)
+			logger -t zte-iptv-msd -p daemon.warn "Skipping $section: duplicate port $port"
+			return 0
+			;;
+	esac
+	used_ports="$used_ports $port"
+	extra_source "$section"
+	config_get upstream "$section" igmp_iface
+	config_get token "$section" token
+	config_get mode "$section" access existing
+	if [ "$mode" != existing ]; then
+		config_get parent "$section" parent
+		config_get vid "$section" vid
+		[ -n "$parent" ] || return 0
+		expected="$parent"
+		[ "$mode" != vlan ] || expected="$parent.$vid"
+	fi
+	if ! mdev="$(extra_device "$src" "$expected")" ||
+	   { [ -n "$upstream" ] && ! idev="$(extra_device "$upstream")"; }; then
+		logger -t zte-iptv-msd -p daemon.notice "Skipping $section: check IPTV interfaces"
+		return 0
+	fi
+
+	configure_receiver_sysctls 1024 "$mdev" "$idev"
+	mkdir -p "$STATE_DIR"
+	procd_open_instance "extra_$port"
+	procd_set_param command "$PROG" -b "$lan_addr" -p "$port" \
+		-m "$mdev" -g "${idev:-$mdev}" -u "$mdev" -D -N -X \
+		-s "$STATE_DIR/extra_$port.json"
+	[ -n "$token" ] && procd_append_param command -k "$token"
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param respawn 3600 3 5
+	procd_close_instance
+}
+
 service_triggers() {
-	local enabled
+	local enabled net watch_lan=""
 	procd_add_reload_trigger "zte_msd" "network"
 
 	config_load zte_msd
 	config_get_bool enabled main enabled 0
 	[ "$enabled" -eq 1 ] || return 0
 
+	config_foreach extra_trigger extra
 	for net in zte_iptv_mcast zte_iptv_wan zte_iptv_lan; do
 		procd_add_interface_trigger "interface.*" "$net" /etc/init.d/zte-iptv-msd reload
 	done
 }
 
 start_service() {
-	local enabled port bind_scope mcast_tok igmp_tok ucast_tok mcast_dev="" igmp_dev="" ucast_dev=""
-	local auto_mcast=0 auto_ucast=0 igmp_ver="0" eff_igmp_dev=""
-	local profile ring_kb precache_kb rcvbuf_kb max_cli drop_slow rejoin
-	local en_fcc def_fcc fcc_tmo en_rtsp rtsp_ua token bind_cpu
-	local bind_addr="0.0.0.0" lan_ip iptv_ip rmem_need cur_rmem d
-
+	local enabled used_ports lan_device lan_addr
 	config_load zte_msd
 	config_get_bool enabled main enabled 0
 	if [ "$enabled" -ne 1 ]; then
@@ -169,6 +289,23 @@ start_service() {
 		rm -rf "$STATE_DIR"
 		return 0
 	fi
+
+	config_get used_ports main port "4022"
+	start_main
+	while [ "${used_ports#0}" != "$used_ports" ]; do used_ports="${used_ports#0}"; done
+	network_flush_cache
+	network_get_device lan_device lan || return 0
+	network_get_ipaddr lan_addr lan || return 0
+	[ -n "$lan_device" ] && [ -n "$lan_addr" ] && [ "$lan_addr" != 0.0.0.0 ] || return 0
+	config_foreach start_extra extra
+}
+
+start_main() {
+	local port bind_scope mcast_tok igmp_tok ucast_tok mcast_dev="" igmp_dev="" ucast_dev=""
+	local auto_mcast=0 auto_ucast=0 igmp_ver="0" eff_igmp_dev=""
+	local profile ring_kb precache_kb rcvbuf_kb max_cli drop_slow rejoin
+	local en_fcc def_fcc fcc_tmo en_rtsp rtsp_ua token bind_cpu
+	local bind_addr="0.0.0.0" lan_ip iptv_ip
 
 	config_get port main port "4022"
 	config_get bind_scope main bind_scope "all"
@@ -238,7 +375,7 @@ start_service() {
 
 	if [ -z "$mcast_dev" ] && [ -z "$ucast_dev" ]; then
 		remove_fw4_input_hook
-		rm -rf "$STATE_DIR"
+		rm -f "$STATE_DIR/status.json"
 		if [ "$auto_mcast" -eq 1 ] && [ "$auto_ucast" -eq 1 ]; then
 			logger -t zte-iptv-msd -p daemon.notice "IPTV channel inactive or upstream interface not ready; zte-iptv-msd standing by"
 		else
@@ -257,20 +394,7 @@ start_service() {
 	esac
 
 	mkdir -p "$STATE_DIR"
-	[ -w /proc/sys/net/ipv4/igmp_max_memberships ] && echo 256 > /proc/sys/net/ipv4/igmp_max_memberships 2>/dev/null || true
-	rmem_need=$((rcvbuf_kb * 1024 * 2))
-	if [ -w /proc/sys/net/core/rmem_max ]; then
-		cur_rmem="$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)"
-		[ "$cur_rmem" -lt "$rmem_need" ] && echo "$rmem_need" > /proc/sys/net/core/rmem_max 2>/dev/null || true
-	fi
-	if [ -w /proc/sys/net/core/wmem_max ]; then
-		cur_rmem="$(cat /proc/sys/net/core/wmem_max 2>/dev/null || echo 0)"
-		[ "$cur_rmem" -lt "$rmem_need" ] && echo "$rmem_need" > /proc/sys/net/core/wmem_max 2>/dev/null || true
-	fi
-	for d in default "$mcast_dev" "$igmp_dev" "$ucast_dev"; do
-		[ -n "$d" ] && [ -w "/proc/sys/net/ipv4/conf/$d/rp_filter" ] && \
-			echo 0 > "/proc/sys/net/ipv4/conf/$d/rp_filter" 2>/dev/null || true
-	done
+	configure_receiver_sysctls "$rcvbuf_kb" "$mcast_dev" "$igmp_dev" "$ucast_dev"
 
 	eff_igmp_dev="${igmp_dev:-$mcast_dev}"
 	case "$igmp_ver" in
