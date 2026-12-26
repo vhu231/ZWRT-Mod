@@ -24,7 +24,7 @@ const uci = { load: () => Promise.resolve(), get: (c, s) => uciSec[s] || null,
 	add(c, t, n) { uciSec[n] = t; } };
 L.resolveDefault = (p, d) => Promise.resolve(p).catch(() => d);
 const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll', 'rpc', 'uci', 'ui', 'L', 'E', '_',
-	src.replace(/return view\.extend\(/, 'globalThis.__x = { callClients, callStatus, callList, callInfo, callRadio, callUpgrade, uplinkRow, powerLevel }; return view.extend('))(
+	src.replace(/return view\.extend\(/, 'globalThis.__x = { callClients, callStatus, callList, callInfo, callRadio, callUpgrade, uplinkRow, powerLevel, uplinkType }; return view.extend('))(
 	view, {}, {}, {}, rpcImpl, uci, uiImpl, L, E, tr || (s => s));
 
 (async () => {
@@ -135,6 +135,9 @@ const load = (rpcImpl, uiImpl, tr) => new Function('view', 'dom', 'form', 'poll'
 		'uplinkRow: RX reason, power, count');
 	check(exp.powerLevel('-47') === '-47 dBm' && exp.powerLevel('60') === '60' && exp.powerLevel(null) === '-',
 		'PowerLevel: dBm only for a negative value');
+	check(flat([ 0, 1, 2, 3, -1, 'PON', '', null, undefined ].map(exp.uplinkType)) ===
+		flat([ '光纤', '网线', '无线', '3', '-1', 'PON', '-', '-', '-' ]),
+		'UpLinkType: 0, 1, 2 named, others as they are');
 
 	// Slave-supplied text must never reach E() as a scalar (LuCI sets
 	// innerHTML for those).

@@ -143,6 +143,13 @@ function powerLevel(v) {
 	return +v < 0 && +v >= -120 ? v + ' dBm' : String(v);
 }
 
+/* UpLinkType: a number from the slaves seen so far, other values as they are. */
+function uplinkType(v) {
+	if (v == null || v === '')
+		return '-';
+	return (typeof(v) === 'number' && [ '光纤', '网线', '无线' ][v]) || String(v);
+}
+
 /* Find the first value under one of keys, depth first. */
 function findKey(o, keys, depth) {
 	if (!o || typeof(o) !== 'object' || (depth || 0) > 6)
@@ -334,7 +341,7 @@ return view.extend({
 				[ '序列号', report.SN || '-' ],
 				[ '硬件版本', report.HardwareVersion || '-' ],
 				[ '软件版本', report.SoftwareVersion || '-' ],
-				[ '上行类型', report.UpLinkType || '-' ],
+				[ '上行类型', uplinkType(report.UpLinkType) ],
 				[ '端口', report.SupportedUniPorts || '-' ],
 				[ 'LAN 地址', info.ip || '-' ],
 				[ '区域码', info.region_code != null ? String(info.region_code) : '-' ],
