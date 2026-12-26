@@ -1515,9 +1515,214 @@ static int ubus_fttr_reload(struct ubus_context *ctx, struct ubus_object *obj,
 	return ubus_send_reply(ctx, req, b.head);
 }
 
+/* The one ubus request that waits for a slave's OMCI answers, see ctx->diag */
+static struct ubus_request_data g_diag_req;
+static bool g_diag_pm;
+
+/* Every argument is known and of the right type: blobmsg_parse() skips others */
+static bool fttr_args_ok(struct blob_attr *msg, struct blob_attr *const *tb, unsigned int n)
+{
+	struct blob_attr *cur;
+	size_t rem;
+
+	blob_for_each_attr(cur, msg, rem) {
+		unsigned int i = 0;
+
+		while (i < n && tb[i] != cur)
+			i++;
+		if (i == n)
+			return false;
+	}
+	return true;
+}
+
+static void fttr_diag_add_step(struct blob_buf *b, const struct fttr_diag_step *s)
+{
+	char hex[65];
+
+	blobmsg_add_u32(b, "me", s->me);
+	blobmsg_add_u32(b, "inst", s->inst);
+	if (!s->answered)
+		return;
+	blobmsg_add_u32(b, "result", s->c[0]);
+	blobmsg_add_u32(b, "mask", (uint32_t)s->c[1] << 8 | s->c[2]);
+	/* The whole message contents: result, mask, attributes */
+	fttr_hex(s->c, 32U, hex);
+	blobmsg_add_string(b, "raw", hex);
+}
+
+static void fttr_diag_add_pm(struct blob_buf *b, const struct fttr_diag *d, uint8_t have)
+{
+	static const char *const name[2][4] = {
+		{ "up_frames", "down_frames", "down_bytes", "up_bytes" },
+		{ "drops", "bytes", "packets", "broadcast_packets" },
+	};
+	const struct fttr_onu *o = &g_ctx.onus[d->onu_id];
+
+	blobmsg_add_string(b, "state", have ? "created" : o->pm_gone ?
+			   "gone, provisioned again since" : "none");
+	for (unsigned int lan = 0; lan < 2U; lan++) {
+		const uint16_t me = lan ? 296U : 341U;
+		void *t = NULL;
+
+		for (unsigned int i = 0; i < d->n; i++) {
+			const struct fttr_diag_step *s = &d->step[i];
+			const uint8_t act = s->type & 0x1fU;
+			unsigned int got;
+			uint64_t v[4];
+
+			if (s->me != me)
+				continue;
+			if (!t)
+				t = blobmsg_open_table(b, lan ? "lan1" : "data_gem");
+			if (act != 0x1cU) {
+				if (s->answered)
+					blobmsg_add_u32(b, act == 4U ? "create_result" : "delete_result",
+							s->c[0]);
+				continue;
+			}
+			fttr_diag_add_step(b, s);
+			got = s->answered ? omci_olt_pm_decode(me, s->c, v) : 0U;
+			for (unsigned int k = 0; k < 4U; k++)
+				if (got & 1U << k)
+					blobmsg_add_u64(b, name[lan][k], v[k]);
+		}
+		if (t)
+			blobmsg_close_table(b, t);
+	}
+}
+
+static void fttr_diag_reply(struct ubus_context *ctx, struct ubus_request_data *req, int rc)
+{
+	const struct fttr_diag *d = &g_ctx.diag;
+	static struct blob_buf b;
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_u8(&b, "ok", rc == 0);
+	if (rc) {
+		blobmsg_add_u32(&b, "code", (uint32_t)-rc);
+		blobmsg_add_string(&b, "error",
+				   rc == -EBUSY ? "busy: the slave is being provisioned or another request is running" :
+				   rc == -EAGAIN ? "the slave went offline or is provisioned again" :
+				   rc == -ETIMEDOUT ? "no answer" : strerror(-rc));
+	}
+	/* Refused at once: ctx->diag belongs to another request */
+	if (rc != -EBUSY) {
+		blobmsg_add_u32(&b, "onu_id", d->onu_id);
+		if (g_diag_pm)
+			fttr_diag_add_pm(&b, d, g_ctx.onus[d->onu_id].pm_have);
+		else
+			fttr_diag_add_step(&b, &d->step[0]);
+	}
+	ubus_send_reply(ctx, req, b.head);
+}
+
+void fttr_omci_diag_done(struct fttr_ctx *ctx, int rc)
+{
+	(void)ctx;
+	if (!g_ubus)
+		return;
+	fttr_diag_reply(g_ubus, &g_diag_req, rc);
+	ubus_complete_deferred_request(g_ubus, &g_diag_req, UBUS_STATUS_OK);
+}
+
+/* rc of omci_olt_diag_*(): 0 answers later, 1 has nothing to ask */
+static int fttr_diag_started(struct ubus_context *ctx, struct ubus_request_data *req,
+			     bool pm, int rc)
+{
+	switch (rc) {
+	case 0:
+		g_diag_pm = pm;
+		ubus_defer_request(ctx, req, &g_diag_req);
+		if (!g_prov_timer.pending)
+			uloop_timeout_set(&g_prov_timer, 250);
+		return UBUS_STATUS_OK;
+	case 1:
+		g_diag_pm = pm;
+		fttr_diag_reply(ctx, req, 0);
+		return UBUS_STATUS_OK;
+	case -EBUSY:
+		fttr_diag_reply(ctx, req, rc);
+		return UBUS_STATUS_OK;
+	case -EINVAL:
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	case -ENOENT:
+		return UBUS_STATUS_NOT_FOUND;
+	default:
+		return UBUS_STATUS_SYSTEM_ERROR;
+	}
+}
+
+enum {
+	GET_ONU_ID,
+	GET_ME,
+	GET_INST,
+	GET_MASK,
+	GET_ACTION,
+	__GET_MAX,
+};
+
+static const struct blobmsg_policy omci_get_policy[__GET_MAX] = {
+	[GET_ONU_ID] = { .name = "onu_id", .type = BLOBMSG_TYPE_INT32 },
+	[GET_ME]     = { .name = "me",     .type = BLOBMSG_TYPE_INT32 },
+	[GET_INST]   = { .name = "inst",   .type = BLOBMSG_TYPE_INT32 },
+	[GET_MASK]   = { .name = "mask",   .type = BLOBMSG_TYPE_INT32 },
+	[GET_ACTION] = { .name = "action", .type = BLOBMSG_TYPE_INT32 },
+};
+
+/* One Get (action 73, the default) or Get current data (92) to a slave */
+static int ubus_fttr_omci_get(struct ubus_context *ctx, struct ubus_object *obj,
+			      struct ubus_request_data *req, const char *method,
+			      struct blob_attr *msg)
+{
+	struct blob_attr *tb[__GET_MAX];
+
+	(void)obj;
+	(void)method;
+	if (!msg || blobmsg_parse(omci_get_policy, __GET_MAX, tb, blob_data(msg), blob_len(msg)) ||
+	    !fttr_args_ok(msg, tb, __GET_MAX) || !tb[GET_ONU_ID] || !tb[GET_ME] ||
+	    !tb[GET_INST] || !tb[GET_MASK])
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	return fttr_diag_started(ctx, req, false,
+		omci_olt_diag_get(&g_ctx, blobmsg_get_u32(tb[GET_ONU_ID]),
+				  tb[GET_ACTION] ? blobmsg_get_u32(tb[GET_ACTION]) : 0x49U,
+				  blobmsg_get_u32(tb[GET_ME]), blobmsg_get_u32(tb[GET_INST]),
+				  blobmsg_get_u32(tb[GET_MASK])));
+}
+
+enum {
+	PM_ONU_ID,
+	PM_ENABLE,
+	__PM_MAX,
+};
+
+static const struct blobmsg_policy omci_pm_policy[__PM_MAX] = {
+	[PM_ONU_ID] = { .name = "onu_id", .type = BLOBMSG_TYPE_INT32 },
+	[PM_ENABLE] = { .name = "enable", .type = BLOBMSG_TYPE_BOOL },
+};
+
+/* The slave's own counters; without "enable" they are only read */
+static int ubus_fttr_omci_pm(struct ubus_context *ctx, struct ubus_object *obj,
+			     struct ubus_request_data *req, const char *method,
+			     struct blob_attr *msg)
+{
+	struct blob_attr *tb[__PM_MAX];
+
+	(void)obj;
+	(void)method;
+	if (!msg || blobmsg_parse(omci_pm_policy, __PM_MAX, tb, blob_data(msg), blob_len(msg)) ||
+	    !fttr_args_ok(msg, tb, __PM_MAX) || !tb[PM_ONU_ID])
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	return fttr_diag_started(ctx, req, true,
+		omci_olt_diag_pm(&g_ctx, blobmsg_get_u32(tb[PM_ONU_ID]),
+				 tb[PM_ENABLE] ? blobmsg_get_bool(tb[PM_ENABLE]) : -1));
+}
+
 static const struct ubus_method fttr_methods[] = {
 	UBUS_METHOD_NOARG("status", ubus_fttr_status),
 	UBUS_METHOD("onu_stats", ubus_fttr_onu_stats, onu_stats_policy),
+	UBUS_METHOD("omci_get", ubus_fttr_omci_get, omci_get_policy),
+	UBUS_METHOD("omci_pm", ubus_fttr_omci_pm, omci_pm_policy),
 	UBUS_METHOD("action", ubus_fttr_action, act_policy),
 	UBUS_METHOD_NOARG("reload", ubus_fttr_reload),
 };

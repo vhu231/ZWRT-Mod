@@ -653,6 +653,9 @@ void fttr_schedule_relight(struct fttr_ctx *c, int ms)
 		sl[0].sync = 1U;
 	}
 }
+static int diag_rc;		/* of the last ubus OMCI request */
+static unsigned int diag_n;	/* how many are finished */
+void fttr_omci_diag_done(struct fttr_ctx *c, int rc) { assert(!c->diag.busy); diag_rc = rc; diag_n++; }
 double ux3326_sample_burst_rssi_dbm(struct fttr_ctx *c) { (void)c; return -20.0; }
 enum fttr_bob_chip ux3326_detect_chip(void) { return 0; }
 bool fttr_dt_read_str(const char *p, char *v, size_t l) { (void)p; (void)v; (void)l; return false; }
@@ -1876,6 +1879,179 @@ static void test_audit(void)
 	printf("MIB audit: passed\n");
 }
 
+static bool diag_wait(int sec)
+{
+	const unsigned int n = diag_n;
+
+	for (int i = 0; i < sec && diag_n == n; i++)
+		run(1, false);
+	return diag_n == n + 1U;
+}
+
+/* ubus omci_get */
+static void test_omci_get(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	const struct fttr_diag_step *a = &ctx.diag.step[0];
+	unsigned int n;
+
+	hw_start(false, FTTR_URX_AUTO, FTTR_DBA_STATIC);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x100, 0x8000) == -ENOENT);
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	assert(omci_olt_diag_get(&ctx, FTTR_MAX_ONUS, 0x49, 268, 0x100, 0x8000) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, UINT32_MAX, 0x49, 268, 0x100, 0x8000) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, 1, 0x49, 268, 0x100, 0x8000) == -ENOENT);
+	for (uint32_t act = 0; act <= 0x200U; act++)
+		if (act != 0x49U && act != 0x5cU)
+			assert(omci_olt_diag_get(&ctx, 0, act, 268, 0x100, 0x8000) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 0, 0x100, 0x8000) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 0x10000, 0x100, 0x8000) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x10000, 0x8000) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x100, 0) == -EINVAL);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x100, 0x10000) == -EINVAL);
+	assert(!ctx.diag.busy);
+
+	tslave = 0;
+	tn = 0;
+	diag_n = 0;
+	run(2, false);
+	n = sl[0].resets;
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x100, 0x8000));
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x100, 0x8000) == -EBUSY);
+	assert(diag_wait(2) && !diag_rc && a->answered && !a->c[0]);
+	assert(get16(&a->c[1]) == 0x8000U && get16(&a->c[3]) == 0x0100U);
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x123, 0x8000));
+	assert(diag_wait(2) && !diag_rc && a->c[0] == 5U);
+	assert(!omci_olt_diag_get(&ctx, 0, 0x5c, 341, 0x100, 0x3c00));
+	assert(diag_wait(2) && !diag_rc && a->c[0] == 5U && tcount(false, 28, 341) == 1U);
+
+	/* It waits for the poll in flight, and the next poll for it */
+	run(1, false);
+	while (rxn)
+		omci_olt_handle_rx(&ctx);
+	o->poll_due = false;
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 47, 0x101, 0x1000) && rxn == 1U && !ctx.diag.sent);
+	omci_olt_handle_rx(&ctx);
+	assert(!ctx.diag.busy && !diag_rc && get16(&a->c[3]) == 0x0100U);
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 47, 0x101, 0x1000) && rxn == 1U);
+	assert(omci_olt_poll_onu_telemetry(&ctx, o) == -EAGAIN && rxn == 1U && o->poll_due);
+	omci_olt_handle_rx(&ctx);
+	assert(!ctx.diag.busy);
+	/* That poll goes ahead of another request */
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 47, 0x101, 0x1000) && !rxn && ctx.diag.busy);
+	assert(!omci_olt_poll_onu_telemetry(&ctx, o) && rxn == 1U);
+	omci_olt_handle_rx(&ctx);
+	assert(!ctx.diag.busy && !diag_rc);
+
+	/* No answer: sent twice */
+	sl[0].mute_me = 45;
+	tn = 0;
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000));
+	assert(diag_wait(5) && diag_rc == -ETIMEDOUT && !a->answered && tcount(false, 9, 45) == 2U);
+	sl[0].mute_me = 0;
+
+	/* A new provisioning run does not wait, and nothing is asked during it */
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000) && ctx.diag.busy);
+	diag_n = 0;
+	assert(!omci_olt_provision_onu(&ctx, o));
+	assert(diag_n == 1U && diag_rc == -EAGAIN);
+	assert(omci_olt_diag_get(&ctx, 0, 0x49, 268, 0x100, 0x8000) == -EBUSY);
+	assert(omci_olt_diag_pm(&ctx, 0, 1) == -EBUSY);
+	run(20, false);
+	/* Nor is one left open when the slave goes */
+	sl[0].mute_me = 45;
+	o->poll_due = false;
+	run(1, false);
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000));
+	diag_n = 0;
+	assert(!zx201_olt_isolate_onu(&ctx, 0, true));
+	assert(diag_n == 1U && diag_rc == -EAGAIN && !ctx.diag.busy);
+	tslave = -1;
+	assert(sl[0].resets == n + 1U);
+	printf("omci_get: passed\n");
+}
+
+/* ubus omci_pm: only ME 341 and ME 296 change, and that is no lost MIB */
+static void test_omci_pm(void)
+{
+	struct fttr_onu *o = &ctx.onus[0];
+	uint64_t v[4];
+
+	for (int k = 0; k < 4; k++) {
+		const bool counts = k & 2;
+		uint8_t sync;
+
+		model_up(k & 1, FTTR_DBA_STATIC, false, counts, true);
+		run(10, false);
+		assert(omci_olt_diag_pm(&ctx, FTTR_MAX_ONUS, 1) == -EINVAL);
+		assert(omci_olt_diag_pm(&ctx, 1, 1) == -ENOENT);
+		assert(omci_olt_diag_pm(&ctx, 0, -1) == 1 && !o->pm_gone);
+		sync = sl[0].sync;
+		tslave = 0;
+		tn = 0;
+		assert(!omci_olt_diag_pm(&ctx, 0, 1));
+		assert(diag_wait(5) && !diag_rc && o->pm_have == 3U && ctx.diag.n == 4U);
+		assert(sl[0].sync == (uint8_t)(sync + (counts ? 2 : 0)));
+		assert(tcount(false, 4, 341) == 1U && tcount(false, 4, 296) == 1U);
+		for (unsigned int i = 0; i < tn; i++) {
+			const struct tmsg *t = &tlog[i];
+			const uint8_t act = t->type & 0x1fU;
+
+			assert(!t->ploam && (act == 9U || t->me == 341U || t->me == 296U));
+			assert(act != 4U || !memcmp(t->c, (const uint8_t[32]){ 0 }, 32));
+			assert(t->me != 341U || t->inst == 0x0100U);
+			assert(t->me != 296U || t->inst == 0x0101U);
+		}
+		assert(ctx.diag.step[2].me == 341U && ctx.diag.step[3].me == 296U);
+		assert(omci_olt_pm_decode(341, ctx.diag.step[2].c, v) == 15U);
+		assert(v[0] == 0x01020304U && v[1] == 0x05060708U);
+		assert(v[2] == 0x090a0b0c0d0e0f10ULL && v[3] == 0x1112131415161718ULL);
+		assert(omci_olt_pm_decode(296, ctx.diag.step[3].c, v) == 15U);
+		assert(v[0] == 0x01020304U && v[3] == 0x0d0e0f10U);
+
+		/* Created already: read only. The counter falls back to 0 */
+		run(20, false);
+		sl[0].sync = 0;
+		run(60, false);
+		tn = 0;
+		assert(!omci_olt_diag_pm(&ctx, 0, 1) && diag_wait(5) && !diag_rc && ctx.diag.n == 2U);
+		assert(!omci_olt_diag_pm(&ctx, 0, -1) && diag_wait(5) && !diag_rc && ctx.diag.n == 2U);
+		assert(!tcount(false, 4, 341) && !tcount(false, 4, 296) && tcount(false, 28, 341) == 2U);
+		run(120, false);
+		assert(sl[0].resets == 1U && o->pm_have == 3U);
+
+		/* The next run takes them away */
+		o->state = ONU_STATE_O5_OPERATION;
+		assert(!omci_olt_provision_onu(&ctx, o));
+		run(20, false);
+		assert(!o->pm_have && o->pm_gone && omci_olt_diag_pm(&ctx, 0, -1) == 1 && o->pm_gone);
+		assert(!omci_olt_diag_pm(&ctx, 0, 1) && diag_wait(5) && !diag_rc && o->pm_have == 3U);
+		assert(!o->pm_gone);
+
+		/* Gone behind our back: the read says so, enable brings it back */
+		*sim_find(&sl[0], 341, 0x0100) = sl[0].obj[--sl[0].objn];
+		assert(!omci_olt_diag_pm(&ctx, 0, -1) && diag_wait(5) && ctx.diag.step[0].c[0] == 5U);
+		assert(o->pm_have == 2U && !omci_olt_pm_decode(341, ctx.diag.step[0].c, v));
+		assert(!omci_olt_diag_pm(&ctx, 0, 1) && diag_wait(5) && ctx.diag.n == 3U && o->pm_have == 3U);
+
+		assert(!omci_olt_diag_pm(&ctx, 0, 0) && diag_wait(5) && !diag_rc && !o->pm_have);
+		assert(!sim_find(&sl[0], 341, 0x0100) && !sim_find(&sl[0], 296, 0x0101));
+		assert(omci_olt_diag_pm(&ctx, 0, -1) == 1);
+		run(120, false);
+		assert(sl[0].resets == 2U && o->state == ONU_STATE_OMCI_SYNCED);
+		tslave = -1;
+	}
+
+	/* Only what the answer has, and never past its 25 bytes */
+	assert(omci_olt_pm_decode(341, (const uint8_t[32]){ 0, 0x20, 0, 0, 0, 1, 0 }, v) == 1U && v[0] == 256U);
+	assert(!omci_olt_pm_decode(341, (const uint8_t[32]){ 0 }, v));
+	assert(!omci_olt_pm_decode(341, (const uint8_t[32]){ 5, 0x3c, 0 }, v));
+	assert(!omci_olt_pm_decode(268, (const uint8_t[32]){ 0, 0x3c, 0 }, v));
+	assert(omci_olt_pm_decode(341, (const uint8_t[32]){ 0, 0xfc, 0 }, v) == 7U);
+	printf("omci_pm: passed\n");
+}
+
 static void gasp(int i)
 {
 	if (regs[ZX201_REG_URX_RXCFG] & 1U << 8)
@@ -2119,6 +2295,8 @@ int main(void)
 	test_diag();
 	test_omci_stock();
 	test_audit();
+	test_omci_get();
+	test_omci_pm();
 	test_auth_timeouts();
 	test_solo_omci_relock();
 	test_solo_omci_relock_bounds();

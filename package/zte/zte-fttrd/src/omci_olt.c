@@ -128,10 +128,14 @@ static uint16_t omci_next_tid(struct fttr_ctx *ctx)
 #define OMCI_ACT_MIB_UPLOAD	0x4dU
 #define OMCI_ACT_MIB_UPLOAD_NEXT 0x4eU
 #define OMCI_ACT_MIB_RESET	0x4fU
+#define OMCI_ACT_GET_CURRENT	0x5cU	/* the running 15 minutes of a PM ME */
 #define OMCI_TIMEOUT_MS		1000
 #define OMCI_TIMEOUT_SLOW_MS	3000	/* MIB reset, and the upload snapshot */
 #define OMCI_RESENDS		3U
 #define OMCI_MAX_UPLOAD		4096U
+#define OMCI_DIAG_RESENDS	1U
+#define OMCI_DIAG_MAX_MS	10000	/* a ubus request, the wait for the line included */
+#define OMCI_PM_MASK		0x3c00U	/* attributes 3 to 6, see omci_olt_pm_decode() */
 
 #define OMCI_BRIDGE		1U	/* ME 45 */
 #define OMCI_DEF_TCONT		0x8001U
@@ -783,6 +787,27 @@ static void omci_prov_enter(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t 
 	omci_prov_send(ctx, onu, false);
 }
 
+/* End of the ubus request, answered or not */
+static void omci_diag_end(struct fttr_ctx *ctx, int rc)
+{
+	ctx->diag.busy = false;
+	fttr_omci_diag_done(ctx, rc);
+}
+
+/* A MIB reset is due or the slave is gone: its PM instances go, and a ubus
+ * request to it ends here
+ */
+static void omci_diag_stop(struct fttr_ctx *ctx, struct fttr_onu *onu)
+{
+	onu->pm_gone |= onu->pm_have != 0U;
+	onu->pm_have = 0U;
+	onu->audit_step = 0U;
+	onu->poll_ms = 0;
+	onu->poll_due = false;
+	if (ctx->diag.busy && &ctx->onus[ctx->diag.onu_id] == onu)
+		omci_diag_end(ctx, -EAGAIN);
+}
+
 int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 {
 	/* The service model is configured only once the slave may carry it */
@@ -793,7 +818,7 @@ int omci_olt_provision_onu(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	onu->prov_failed = false;
 	onu->mib_counts = false;
 	onu->audit_bp = false;
-	onu->audit_step = 0U;
+	omci_diag_stop(ctx, onu);
 	onu->sync_have = false;
 	/* omci_mcgem stays until this run reaches GEM 0x0fff */
 	onu->omci_mcgem_bad = false;
@@ -1220,6 +1245,7 @@ void omci_olt_auth_start(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	if (ctx->cfg.loid_mode == FTTR_LOID_LEGACY || onu->auth_state == FTTR_AUTH_OK ||
 	    onu->prov_phase != OMCI_PROV_IDLE)
 		return;
+	omci_diag_stop(ctx, onu);
 	onu->auth_state = FTTR_AUTH_PENDING;
 	onu->auth_status = 0U;
 	onu->auth_me = FTTR_LOID_ME_AUTO;
@@ -1349,10 +1375,212 @@ static void omci_prov_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 	omci_prov_send(ctx, onu, false);
 }
 
+/*
+ * ubus omci_get and omci_pm. A slave has one request in flight, so theirs waits
+ * for the answer to the telemetry poll and to the MIB audit, and both leave it
+ * alone until it is through. Provisioning does not wait: it ends the request.
+ */
+static bool omci_diag_in_flight(const struct fttr_ctx *ctx, const struct fttr_onu *onu)
+{
+	return ctx->diag.busy && ctx->diag.sent && &ctx->onus[ctx->diag.onu_id] == onu;
+}
+
+static bool omci_audit_in_flight(const struct fttr_onu *onu)
+{
+	return onu->audit_step && fttr_mono_ms() - onu->audit_ms < OMCI_TIMEOUT_MS;
+}
+
+static void omci_diag_send(struct fttr_ctx *ctx)
+{
+	struct fttr_diag *d = &ctx->diag;
+	const struct fttr_onu *onu = &ctx->onus[d->onu_id];
+	const struct fttr_diag_step *s = &d->step[d->cur];
+	const int64_t now = fttr_mono_ms();
+	uint8_t c[32] = { 0 };
+
+	if (!d->sent) {
+		/* A poll left out for the last job goes first */
+		if (omci_audit_in_flight(onu) || (!d->cur && onu->poll_due) ||
+		    (onu->poll_ms && now - onu->poll_ms < OMCI_TIMEOUT_MS))
+			return;
+		d->tid = omci_next_tid(ctx);
+	}
+	/* Create: threshold data pointer 0, so all of it is 0 */
+	put16(&c[0], s->mask);
+	d->sent++;
+	d->sent_ms = now;
+	(void)omci_send_tid(ctx, onu->omci_gem, d->tid, s->type, s->me, s->inst, c);
+}
+
+/* True: the answer was for a ubus request */
+static bool omci_diag_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
+			    const struct zx201_omci_frame *f)
+{
+	struct fttr_diag *d = &ctx->diag;
+	const uint8_t res = f->content[0];
+	struct fttr_diag_step *s;
+	uint8_t pm;
+
+	if (!omci_diag_in_flight(ctx, onu) || ntohs(f->tc_id_be) != d->tid)
+		return false;
+	s = &d->step[d->cur];
+	if (((f->msg_type ^ s->type) & 0x1fU) != 0U || ntohs(f->me_class_be) != s->me ||
+	    ntohs(f->me_inst_be) != s->inst)
+		return false;
+	pm = s->me == 341U ? 1U : 2U;
+	memcpy(s->c, f->content, sizeof(s->c));
+	s->answered = true;
+	/* 4 and 5: unknown ME, unknown instance; 7: it was there already */
+	if (s->type == OMCI_ACT_CREATE && (res == 0U || res == 7U))
+		onu->pm_have |= pm;
+	else if ((s->type == OMCI_ACT_DELETE && res == 0U) ||
+		 (s->me == 341U && s->inst == onu->data_gem && (res == 4U || res == 5U)) ||
+		 (s->me == 296U && onu->omci_uni_cnt && s->inst == onu->omci_uni[0] &&
+		  (res == 4U || res == 5U)))
+		onu->pm_have &= (uint8_t)~pm;
+	d->sent = 0U;
+	if (++d->cur >= d->n)
+		omci_diag_end(ctx, 0);
+	else
+		omci_diag_send(ctx);
+	return true;
+}
+
+/* True while a ubus request is under way */
+static bool omci_diag_tick(struct fttr_ctx *ctx)
+{
+	struct fttr_diag *d = &ctx->diag;
+	const struct fttr_onu *onu = &ctx->onus[d->onu_id];
+	const int64_t now = fttr_mono_ms();
+
+	if (!d->busy)
+		return false;
+	if (!onu->present || !onu->online)
+		omci_diag_end(ctx, -EAGAIN);
+	else if (now - d->start_ms >= OMCI_DIAG_MAX_MS ||
+		 (d->sent > OMCI_DIAG_RESENDS && now - d->sent_ms >= OMCI_TIMEOUT_MS))
+		omci_diag_end(ctx, -ETIMEDOUT);
+	else if (!d->sent || now - d->sent_ms >= OMCI_TIMEOUT_MS)
+		omci_diag_send(ctx);
+	return d->busy;
+}
+
+static int omci_diag_check(const struct fttr_ctx *ctx, uint32_t onu_id)
+{
+	if (onu_id >= FTTR_MAX_ONUS)
+		return -EINVAL;
+	if (!ctx->onus[onu_id].present || !ctx->onus[onu_id].online)
+		return -ENOENT;
+	if (ctx->omci_sock < 0)
+		return -ENODEV;
+	return ctx->diag.busy || ctx->onus[onu_id].prov_phase != OMCI_PROV_IDLE ? -EBUSY : 0;
+}
+
+static void omci_diag_step(struct fttr_ctx *ctx, uint8_t type, uint16_t me, uint16_t inst,
+			   uint16_t mask)
+{
+	ctx->diag.step[ctx->diag.n++] = (struct fttr_diag_step){
+		.type = type, .me = me, .inst = inst, .mask = mask,
+	};
+}
+
+static int omci_diag_start(struct fttr_ctx *ctx)
+{
+	ctx->diag.busy = true;
+	ctx->diag.start_ms = fttr_mono_ms();
+	omci_diag_send(ctx);
+	return 0;
+}
+
+/* Read-only: Get (0x49) or Get current data (0x5c), one message. 0: under way,
+ * fttr_omci_diag_done() follows.
+ */
+int omci_olt_diag_get(struct fttr_ctx *ctx, uint32_t onu_id, uint32_t action, uint32_t me,
+		      uint32_t inst, uint32_t mask)
+{
+	int rc = omci_diag_check(ctx, onu_id);
+
+	if ((action != OMCI_ACT_GET && action != OMCI_ACT_GET_CURRENT) || !me || me > 0xffffU ||
+	    inst > 0xffffU || !mask || mask > 0xffffU)
+		return -EINVAL;
+	if (rc)
+		return rc;
+	memset(&ctx->diag, 0, sizeof(ctx->diag));
+	ctx->diag.onu_id = (uint8_t)onu_id;
+	omci_diag_step(ctx, (uint8_t)action, (uint16_t)me, (uint16_t)inst, (uint16_t)mask);
+	return omci_diag_start(ctx);
+}
+
+/* Counters of the slave itself: ME 341 for the data GEM and ME 296 for LAN port
+ * 1. enable 1 creates what is missing and reads, 0 deletes, -1 only reads. This
+ * is the only place outside provisioning that changes a slave's MIB, and only
+ * these two. 1: nothing to ask, neither instance is there.
+ */
+int omci_olt_diag_pm(struct fttr_ctx *ctx, uint32_t onu_id, int enable)
+{
+	int rc = omci_diag_check(ctx, onu_id);
+	struct fttr_onu *onu;
+	uint8_t want;
+
+	if (rc)
+		return rc;
+	onu = &ctx->onus[onu_id];
+	if (onu->state != ONU_STATE_OMCI_SYNCED)
+		return -EBUSY;
+	memset(&ctx->diag, 0, sizeof(ctx->diag));
+	ctx->diag.onu_id = (uint8_t)onu_id;
+	want = enable < 0 ? onu->pm_have : onu->omci_uni_cnt ? 3U : 1U;
+	if (enable >= 0)
+		onu->pm_gone = false;
+	for (unsigned int k = 0; k < 4U; k++) {
+		const uint8_t pm = k & 1U ? 2U : 1U;
+		const uint16_t me = k & 1U ? 296U : 341U;
+		const uint16_t inst = k & 1U ? onu->omci_uni[0] : onu->data_gem;
+
+		if (!(want & pm))
+			continue;
+		if (k < 2U && enable >= 0 && !(enable && onu->pm_have & pm))
+			omci_diag_step(ctx, enable ? OMCI_ACT_CREATE : OMCI_ACT_DELETE, me, inst, 0U);
+		else if (k >= 2U && enable)
+			omci_diag_step(ctx, OMCI_ACT_GET_CURRENT, me, inst, OMCI_PM_MASK);
+	}
+	return ctx->diag.n ? omci_diag_start(ctx) : 1;
+}
+
+/* Attributes 3 to 6 of an answer about ME 341 (GEM frames sent, received, bytes
+ * received, sent: upstream is what the slave sends) or ME 296 (drops, bytes,
+ * packets, broadcast packets received on the LAN port). Returns the ones the
+ * answer has, bit 0 for attribute 3.
+ */
+unsigned int omci_olt_pm_decode(uint16_t me, const uint8_t c[32], uint64_t v[4])
+{
+	static const uint8_t len[2][6] = { { 1U, 2U, 4U, 4U, 8U, 8U }, { 1U, 2U, 4U, 4U, 4U, 4U } };
+	const uint16_t mask = get16(&c[1]);
+	unsigned int have = 0, off = 3U;
+
+	memset(v, 0, 4U * sizeof(v[0]));
+	if ((me != 341U && me != 296U) || c[0] != 0U)
+		return 0;
+	for (unsigned int a = 0; a < 6U; a++) {
+		const uint8_t n = len[me == 296U][a];
+
+		if (!(mask & (0x8000U >> a)))
+			continue;
+		if (off + n > 3U + 25U)
+			break;
+		for (unsigned int i = 0; a >= 2U && i < n; i++)
+			v[a - 2U] = v[a - 2U] << 8 | c[off + i];
+		if (a >= 2U)
+			have |= 1U << (a - 2U);
+		off += n;
+	}
+	return have;
+}
+
 bool omci_olt_provision_tick(struct fttr_ctx *ctx)
 {
 	int64_t now = fttr_mono_ms();
-	bool pending = false;
+	bool pending = omci_diag_tick(ctx);
 
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
 		struct fttr_onu *o = &ctx->onus[i];
@@ -1436,6 +1664,15 @@ bool omci_olt_provision_tick(struct fttr_ctx *ctx)
 	return pending;
 }
 
+static int omci_poll_send(struct fttr_ctx *ctx, struct fttr_onu *onu, uint16_t me,
+			  uint16_t inst, const uint8_t c[32])
+{
+	onu->poll_tid = omci_next_tid(ctx);
+	onu->poll_ms = fttr_mono_ms();
+	onu->poll_due = false;
+	return omci_send_tid(ctx, onu->omci_gem, onu->poll_tid, OMCI_ACT_GET, me, inst, c);
+}
+
 int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu)
 {
 	uint8_t c[32] = {0};
@@ -1443,6 +1680,10 @@ int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu)
 
 	if (onu->prov_phase != OMCI_PROV_IDLE)
 		return -EAGAIN;
+	if (omci_diag_in_flight(ctx, onu) || omci_audit_in_flight(onu)) {
+		onu->poll_due = true;
+		return -EAGAIN;
+	}
 
 	/* One request at a time. ONU data (ME 2) reports the MIB data sync */
 	turn = onu->telemetry_turn++;
@@ -1450,14 +1691,14 @@ int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu)
 		if (onu->sync_unanswered < 255U)
 			onu->sync_unanswered++;
 		c[0] = 0x80U;
-		return omci_send_tid(ctx, onu->omci_gem, omci_next_tid(ctx), OMCI_ACT_GET, 2U, 0U, c);
+		return omci_poll_send(ctx, onu, 2U, 0U, c);
 	}
 	uint8_t even_idx = (uint8_t)(turn >> 1);
 	bool need_model = (!onu->model[0] || strcmp(onu->model, "ZTE-FTTR-ONU") == 0);
 	if ((even_idx % 16U) == 0U || (need_model && (even_idx % 4U) == 0U)) {
 		/* ONT2-G Equipment ID (ME 257, Attr 1 = mask 0x8000, 20 bytes ASCII) */
 		c[0] = 0x80U;
-		return omci_send_tid(ctx, onu->omci_gem, omci_next_tid(ctx), OMCI_ACT_GET, 257U, 0U, c);
+		return omci_poll_send(ctx, onu, 257U, 0U, c);
 	}
 	if (onu->omci_uni_cnt > 0U && (even_idx & 1U)) {
 		/* PPTP Ethernet UNI (ME 11): Sensed Type (0x4000) | Oper State (0x0400) | Config Ind (0x0200) */
@@ -1465,14 +1706,14 @@ int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu)
 		uint8_t uidx = (uint8_t)((even_idx >> 1) % ucnt);
 		c[0] = 0x46U;
 		c[1] = 0x00U;
-		return omci_send_tid(ctx, onu->omci_gem, omci_next_tid(ctx), OMCI_ACT_GET, 11U, onu->omci_uni[uidx], c);
+		return omci_poll_send(ctx, onu, 11U, onu->omci_uni[uidx], c);
 	}
 	/* ANI-G optical signal level and transmit optical level: attributes 10
 	 * and 14 of ME 263, mask 0x0044
 	 */
 	c[0] = 0x00U;
 	c[1] = 0x44U;
-	return omci_send_tid(ctx, onu->omci_gem, omci_next_tid(ctx), OMCI_ACT_GET, 263U, 0x8001U, c);
+	return omci_poll_send(ctx, onu, 263U, 0x8001U, c);
 }
 
 /* One line when the MIB data sync of a slave in service changes, for example
@@ -1569,6 +1810,8 @@ static void omci_audit(struct fttr_ctx *ctx, struct fttr_onu *onu, uint8_t sync)
 			onu->mib_counts = true;
 		return;
 	}
+	if (omci_diag_in_flight(ctx, onu))
+		return;
 	if (onu->audit_step && ++onu->audit_lost >= 3U) {
 		onu->audit_lost = 0U;
 		omci_audit_log(onu, OMCI_AUDIT_SILENT, 0, "asked for its service objects without an answer");
@@ -1616,7 +1859,8 @@ static void omci_audit_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 		return;
 	}
 	if (step == 1U && onu->audit_bp) {
-		omci_audit_send(ctx, onu, 2U);
+		if (!omci_diag_in_flight(ctx, onu))
+			omci_audit_send(ctx, onu, 2U);
 		return;
 	}
 	for (unsigned int i = 0; i < step; i++)
@@ -1672,6 +1916,10 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 		o->last_seen_mono = mono_now;
 		o->omci_rx_mono = mono_now;
 		ctx->idle_ticks = 0;
+		if (omci_diag_reply(ctx, o, &f))
+			continue;
+		if (o->poll_ms && ntohs(f.tc_id_be) == o->poll_tid)
+			o->poll_ms = 0;
 		uint16_t me_class = ntohs(f.me_class_be);
 		uint8_t action = f.msg_type & 0x1fU;
 
@@ -1759,6 +2007,9 @@ void omci_olt_handle_rx(struct fttr_ctx *ctx)
 		} else {
 			omci_audit_reply(ctx, o, &f);
 		}
+		/* A ubus request that waited for this answer */
+		if (ctx->diag.busy && !ctx->diag.sent)
+			omci_diag_send(ctx);
 	}
 }
 
@@ -1863,8 +2114,9 @@ void omci_olt_optical_apply(const struct fttr_ctx *ctx, struct fttr_onu *onu)
 }
 
 /* The ONU left O5 or ranges again: what its probe said goes with it */
-void omci_olt_onu_forget(struct fttr_onu *onu)
+void omci_olt_onu_forget(struct fttr_ctx *ctx, struct fttr_onu *onu)
 {
+	omci_diag_stop(ctx, onu);
 	onu->omci_zwrt_done = false;
 	onu->omci_is_zwrt = false;
 	onu->omci_zwrt_caps = 0U;
@@ -1875,7 +2127,6 @@ void omci_olt_onu_forget(struct fttr_onu *onu)
 	onu->omci_zwrt_logged = false;
 	onu->omci_zwrt_last_caps = 0U;
 	memset(onu->omci_zwrt_last_mac, 0, sizeof(onu->omci_zwrt_last_mac));
-	onu->audit_step = 0U;
 	onu->audit_lost = 0U;
 	onu->audit_logged = 0U;
 }

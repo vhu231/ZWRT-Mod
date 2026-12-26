@@ -628,6 +628,13 @@ struct fttr_onu {
 	uint16_t audit_tid;
 	int64_t audit_ms;
 	uint8_t audit_c[2][5];	/* result, mask and value of both answers */
+	/* The telemetry poll in flight; it and ubus requests wait for each other */
+	uint16_t poll_tid;
+	int64_t poll_ms;	/* 0 = none */
+	bool poll_due;		/* one was left out for a ubus request */
+	/* PM instances created by ubus omci_pm: bit 0 ME 341, bit 1 ME 296 */
+	uint8_t pm_have;
+	bool pm_gone;		/* provisioned again since, which removed them */
 	bool sync_have;		/* MIB data sync read since it was provisioned */
 	uint8_t sync_last;	/* that value, or the one last logged */
 	int64_t sync_log_mono;	/* a change was logged, 0 = never */
@@ -762,6 +769,27 @@ struct fttr_onu {
 	bool dba_tbl_valid;	/* debug: tcont_cfg_ram act/req read back */
 	uint32_t dba_act[2];
 	uint32_t dba_req[2];
+};
+
+/* OMCI requests of ubus omci_get and omci_pm: one job at a time, for one slave */
+#define FTTR_DIAG_STEPS		4U
+struct fttr_diag {
+	bool busy;
+	uint8_t onu_id;
+	uint8_t n;
+	uint8_t cur;
+	uint8_t sent;		/* copies of the current request sent, 0 = the line is taken */
+	uint16_t tid;
+	int64_t sent_ms;
+	int64_t start_ms;
+	struct fttr_diag_step {
+		uint8_t type;
+		bool answered;
+		uint16_t me;
+		uint16_t inst;
+		uint16_t mask;
+		uint8_t c[32];	/* message contents of the answer */
+	} step[FTTR_DIAG_STEPS];
 };
 
 /* Downstream BOSA on the ZX279201 FTTR port, chosen by DT zte,fttr-bob */
@@ -1033,6 +1061,7 @@ struct fttr_ctx {
 	struct ux3326_ctx bosa;
 	struct fttr_onu onus[FTTR_MAX_ONUS];
 	uint16_t omci_tid_seq;
+	struct fttr_diag diag;
 };
 
 /*
@@ -1189,10 +1218,16 @@ bool omci_olt_provision_tick(struct fttr_ctx *ctx);
 int omci_olt_poll_onu_telemetry(struct fttr_ctx *ctx, struct fttr_onu *onu);
 void omci_olt_mgmt_changed(struct fttr_ctx *ctx);
 void omci_olt_model_changed(struct fttr_ctx *ctx);
-void omci_olt_onu_forget(struct fttr_onu *onu);
+void omci_olt_onu_forget(struct fttr_ctx *ctx, struct fttr_onu *onu);
 void omci_olt_optical_apply(const struct fttr_ctx *ctx, struct fttr_onu *onu);
 const char *omci_olt_mgmt_state_name(const struct fttr_ctx *ctx, const struct fttr_onu *onu);
+int omci_olt_diag_get(struct fttr_ctx *ctx, uint32_t onu_id, uint32_t action, uint32_t me,
+		      uint32_t inst, uint32_t mask);
+int omci_olt_diag_pm(struct fttr_ctx *ctx, uint32_t onu_id, int enable);
+unsigned int omci_olt_pm_decode(uint16_t me, const uint8_t c[32], uint64_t v[4]);
 void omci_olt_close(struct fttr_ctx *ctx);
+/* zte_fttrd.c: ctx->diag is finished; rc as errno, the answers it got are valid */
+void fttr_omci_diag_done(struct fttr_ctx *ctx, int rc);
 
 /* zte_fttrd.c */
 void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force);
