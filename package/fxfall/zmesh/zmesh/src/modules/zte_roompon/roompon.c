@@ -2141,9 +2141,17 @@ static void state_save(void)
 
 static void state_load(void)
 {
-	json_object *arr = json_object_from_file(state_path);
+	int fd = open(state_path, O_RDONLY | O_CLOEXEC);
+	json_object *arr;
 	size_t i, n;
 
+	/*
+	 * A report nested as deep as a frame may be is deeper in this file:
+	 * with the default limit one such report would lose all slaves.
+	 */
+	arr = fd < 0 ? NULL : json_object_from_fd_ex(fd, 2 * JSON_TOKENER_DEFAULT_DEPTH);
+	if (fd >= 0)
+		close(fd);
 	/* Older versions wrote it 0644; it holds the reports as received. */
 	(void)chmod(state_path, 0600);
 	if (!arr)

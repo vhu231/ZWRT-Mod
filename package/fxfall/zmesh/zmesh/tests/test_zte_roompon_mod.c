@@ -1165,6 +1165,15 @@ static void t_new_reports(void)
 	CHECK(b && strlen(b) < 16384 && !post_s64(b, a, sizeof(a), 200) && !c1_listed());
 	free(b);
 
+	/* nested as deep as a frame may be: a restart still finds all slaves */
+	n = post_s64(BR0_S(SN_S MAC_S "\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"),
+		     a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_OK, true));
+	zte_roompon_shutdown();
+	pump(50);
+	CHECK(c1_listed() && strstr(resp, "00:11:22:33:44:aa"));
+	c1_forget();
+
 	/* the slave of the other tests is as before */
 	CHECK(post(CAP) == 0 && post(BR0) == 0);
 }
