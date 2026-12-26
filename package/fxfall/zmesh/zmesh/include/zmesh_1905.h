@@ -43,6 +43,7 @@ extern "C" {
 #define ZMESH_CMDU_ASSOC_STA_METRICS_R  0x800EU
 #define ZMESH_CMDU_CLIENT_STEER_REQ     0x8014U
 #define ZMESH_CMDU_CLIENT_STEER_BTM     0x8015U
+#define ZMESH_CMDU_CLIENT_ASSOC_CTRL    0x8016U
 #define ZMESH_CMDU_HIGHER_LAYER_DATA    0x8018U
 
 /* IEEE 1905.1 / Multi-AP TLV Types */
@@ -74,6 +75,7 @@ extern "C" {
 #define ZMESH_TLV_STA_MAC_ADDR          0x95U
 #define ZMESH_TLV_ASSOC_STA_LINK_METRIC 0x96U
 #define ZMESH_TLV_STEERING_REQ          0x9BU
+#define ZMESH_TLV_CLIENT_ASSOC_CTRL     0x9DU
 #define ZMESH_TLV_STEERING_BTM_RPT      0x9EU
 #define ZMESH_TLV_AP_CAP                0xA1U
 #define ZMESH_TLV_ASSOC_STA_TRAFFIC_STATS 0xA2U
@@ -356,6 +358,15 @@ zmesh_err_t zmesh_1905_build_autocfg_renew(uint8_t *buf, size_t cap, size_t *out
 					   uint8_t band);
 zmesh_err_t zmesh_1905_build_client_steer(uint8_t *buf, size_t cap, size_t *out_len,
 					  uint16_t mid, const struct zmesh_roam_req_ir *req);
+/*
+ * Client Association Control Request (0x8016, TLV 0x9D): @n clients out of the
+ * AP @bssid for @valid_s seconds, or back in. The stock ZTE agent takes no more
+ * than ZMESH_ASSOC_CTRL_MAX clients of a TLV.
+ */
+#define ZMESH_ASSOC_CTRL_MAX   8U
+zmesh_err_t zmesh_1905_build_assoc_ctrl(uint8_t *buf, size_t cap, size_t *out_len,
+					uint16_t mid, const uint8_t bssid[6], bool block,
+					uint16_t valid_s, const uint8_t (*macs)[6], uint8_t n);
 zmesh_err_t zmesh_1905_build_topo_notif_assoc(uint8_t *buf, size_t cap, size_t *out_len,
 					      uint16_t mid, const uint8_t al_mac[6],
 					      const uint8_t sta_mac[6],

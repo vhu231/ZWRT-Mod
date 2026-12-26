@@ -1679,6 +1679,26 @@ zmesh_err_t zmesh_1905_build_client_steer(uint8_t *buf, size_t cap, size_t *out_
 	return zmesh_cmdu_finish(&w, out_len);
 }
 
+zmesh_err_t zmesh_1905_build_assoc_ctrl(uint8_t *buf, size_t cap, size_t *out_len,
+					uint16_t mid, const uint8_t bssid[6], bool block,
+					uint16_t valid_s, const uint8_t (*macs)[6], uint8_t n)
+{
+	struct zmesh_cmdu_writer w;
+	uint8_t v[10U + ZMESH_ASSOC_CTRL_MAX * 6U];
+
+	if (!buf || !out_len || !bssid || !macs || n == 0U || n > ZMESH_ASSOC_CTRL_MAX)
+		return ZMESH_ERR_INVAL;
+	memcpy(v, bssid, 6U);
+	v[6] = block ? 0x00U : 0x01U;
+	put_be16(v + 7, block ? valid_s : 0U);
+	v[9] = n;
+	memcpy(v + 10, macs, (size_t)n * 6U);
+	zmesh_cmdu_init(&w, buf, cap, ZMESH_CMDU_CLIENT_ASSOC_CTRL, mid,
+			ZMESH_1905_FLAG_LAST_FRAG);
+	(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_CLIENT_ASSOC_CTRL, v, (uint16_t)(10U + n * 6U));
+	return zmesh_cmdu_finish(&w, out_len);
+}
+
 zmesh_err_t zmesh_1905_build_btm_report(uint8_t *buf, size_t cap, size_t *out_len,
 					uint16_t mid,
 					const struct zmesh_btm_report_ev *ev)
