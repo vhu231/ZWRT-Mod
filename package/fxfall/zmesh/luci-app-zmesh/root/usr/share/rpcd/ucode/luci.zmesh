@@ -4331,7 +4331,8 @@ const methods = {
 				const added = filter(new_deny, (x) => !(x in old_deny));
 				const removed = filter(old_deny, (x) => !(x in new_deny));
 				if (length(added) || length(removed)) {
-					const others = filter(remote_nodes(''), (n) => n.proto_id != 'zmesh_ext' && n.capabilities?.block);
+					const others = filter(remote_nodes(''), (n) => n.proto_id == 'tplink_tpds' ||
+						(n.proto_id != 'zmesh_ext' && n.capabilities?.block));
 					nodes_block(others, 'block', added);
 					nodes_block(others, 'unblock', removed);
 				}

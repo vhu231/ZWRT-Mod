@@ -109,6 +109,11 @@ check(save('disabled', C), [ acl_req('unblock', C) ], 'list off: unblocked');
 conf("config node\n\toption node_id '" + Y + "'\n\toption alias 'Attic'\n");
 r = m.client_action.call({ args: { payload: { mac: C, action: 'ban' } } });
 check([ r.ok, r.remote_dispatched, index(r.warning, '：Attic') >= 0 ], [ true, 2, true ], 'a node that cannot block: named');
+/* While a whitelist is on, zmeshd reports block false for all of these */
+writefile(D + '/nodes', sprintf('%J', { jsonrpc: '2.0', result: { nodes: [
+	bnode(X, 'easymesh', false), bnode(S, 'tplink_tpds', false) ] } }));
+save('allow', C);
+check(save('deny', C), [ acl_req('block', C) ], 'whitelist to blacklist: TP-Link told');
 check(m.get_config.call({}).acl_mlo, false, 'no MLO AP');
 writefile(D + '/etc/wireless', "config wifi-iface 'mlo'\n\toption mode 'ap'\n\tlist device 'radio0'\n\tlist device 'radio1'\n");
 check(m.get_config.call({}).acl_mlo, true, 'MLO AP: the page warns');
