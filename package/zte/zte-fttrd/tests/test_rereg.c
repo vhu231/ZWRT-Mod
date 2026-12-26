@@ -106,9 +106,12 @@ static struct zx201_omci_frame rxq[64];
 static unsigned int rxn;
 
 /* What went down the fibre: every PLOAMd and OMCI message, as a running hash,
- * and those to one slave in clear while tlog is on
+ * the PLOAMd messages and the OMCI of provisioning runs without transaction
+ * IDs, and all those to one slave in clear while tlog is on
  */
-static uint64_t trace = 14695981039346656037ULL;
+#define TRACE_START 14695981039346656037ULL
+static uint64_t trace = TRACE_START;
+static uint64_t trace_prov = TRACE_START;
 static struct tmsg {
 	bool ploam;
 	uint8_t type;		/* PLOAMd message ID or OMCI message type */
@@ -118,12 +121,12 @@ static struct tmsg {
 static unsigned int tn;
 static int tslave = -1;
 
-static void trace_add(const void *p, size_t n)
+static void trace_add(uint64_t *t, const void *p, size_t n)
 {
 	const uint8_t *b = p;
 
 	while (n--)
-		trace = (trace ^ *b++) * 1099511628211ULL;
+		*t = (*t ^ *b++) * 1099511628211ULL;
 }
 
 static bool is_bad(const struct slave *s)
@@ -170,8 +173,10 @@ static void ploamd(void)
 
 	const uint32_t w[3] = { htonl(d0), htonl(d1), htonl(d2) };
 
-	trace_add("P", 1);
-	trace_add(w, sizeof(w));
+	trace_add(&trace, "P", 1);
+	trace_add(&trace, w, sizeof(w));
+	trace_add(&trace_prov, "P", 1);
+	trace_add(&trace_prov, w, sizeof(w));
 	if ((d0 >> 16 & 0xffU) == 0x14U)
 		ebl[d0 >> 24] = (uint16_t)d0;
 	for (int i = 0; i < 2; i++) {
@@ -497,8 +502,15 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 	(void)flags;
 	assert(n == sizeof(f));
 	memcpy(&f, buf, n);
-	trace_add("O", 1);
-	trace_add(buf, n);
+	trace_add(&trace, "O", 1);
+	trace_add(&trace, buf, n);
+	if (ntohs(f.gem_be) < FTTR_MAX_ONUS && ctx.onus[ntohs(f.gem_be)].prov_phase) {
+		struct zx201_omci_frame q = f;
+
+		q.tc_id_be = 0;
+		trace_add(&trace_prov, "O", 1);
+		trace_add(&trace_prov, &q, sizeof(q));
+	}
 	for (int i = 0; i < 2; i++) {
 		if (sl[i].st != 5U || sl[i].cut || ntohs(f.gem_be) != sl[i].id)
 			continue;
@@ -1312,30 +1324,37 @@ static void set_mib(struct slave *s, bool zwrt)
 			  sizeof(mib_stock) / sizeof(mib_stock[0]);
 }
 
-/* Without omci_model 'stock' every OMCI and PLOAMd message is the one of
- * zte-fttrd 1.0.0-r59, whose sources gave these numbers in this same test: a
- * stock and a ZWRT slave come up, the ZWRT slave registers a second time.
+/* Without omci_model 'stock' every PLOAMd message and every OMCI message of the
+ * provisioning runs is the one of zte-fttrd 1.0.0-r60, whose sources gave these
+ * numbers in this same test: a stock and a ZWRT slave come up, the ZWRT slave
+ * registers a second time. With a stock slave that counts its MIB data sync the
+ * polls in service and all transaction IDs are the same, too; one that does not
+ * is asked for its service objects.
  */
 static void test_messages(void)
 {
-	static const uint64_t want[2][2] = {	/* LOID, management VLAN */
-		{ 0x670071f95e1f6d0aULL, 0x89db2c1cb6458fa1ULL },
-		{ 0xf2579be66ff5e1c7ULL, 0x0c63b0099ef97a98ULL },
+	static const uint64_t want[2][2][2] = {	/* counts, LOID, management VLAN */
+		{ { 0xba0bafb1a94c3633ULL, 0xf5031051a6cd758bULL },
+		  { 0xc134a774fad51334ULL, 0x3f68c0726c2aae1aULL } },
+		{ { 0xef5cb64029d1df8eULL, 0xf82b759819ee8cd8ULL },
+		  { 0x4a5bf4cc8551e5fbULL, 0x1b0998391cc74b99ULL } },
 	};
 	const struct fttr_loid_opts lo = { .auth = "loid" };
 
-	for (int n = 0; n < 16; n++) {
+	for (int n = 0; n < 32; n++) {
 		const int hw = n >> 3 & 1, loid = n >> 2 & 1, mgmt = n >> 1 & 1, acks = n & 1;
+		const int counts = n >> 4 & 1;
 
 		hw_start(false, FTTR_URX_AUTO, hw ? FTTR_DBA_HW : FTTR_DBA_STATIC);
-		trace = 14695981039346656037ULL;
+		trace = TRACE_START;
+		trace_prov = TRACE_START;
 		if (loid)
 			assert(!fttr_loid_parse_cfg(&ctx.cfg, &lo));
 		ctx.cfg.mgmt_enabled = mgmt;
 		ctx.cfg.mgmt_vid = 4000;
 		for (int i = 0; i < 2; i++) {
 			set_mib(&sl[i], i);
-			sl[i].counts = i;
+			sl[i].counts = i || counts;
 			sl[i].sync = 0;
 			sl[i].acks = acks;
 			sl[i].here = true;
@@ -1345,9 +1364,9 @@ static void test_messages(void)
 		sl[1].st = 3;
 		run(100, false);
 		assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].regs == 2U);
-		assert(trace == want[loid][mgmt]);
+		assert((counts ? trace : trace_prov) == want[counts][loid][mgmt]);
 	}
-	printf("messages without omci_model 'stock': as in r59\n");
+	printf("messages without omci_model 'stock': as in r60\n");
 }
 
 /* The daemon's log of what fn does, with needle in it */
