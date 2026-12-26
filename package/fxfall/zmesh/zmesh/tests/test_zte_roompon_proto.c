@@ -454,6 +454,60 @@ static void t_perf(void)
 	CHECK(rp_perf_parse(b, 10, &field, &msg, &mlen) == 0 && mlen == 0);
 }
 
+static int b64_is(const char *in, const char *want)
+{
+	size_t n = 99;
+	char *t = rp_b64_decode(in, strlen(in), 64, &n);
+	int ok = want ? t && n == strlen(want) && !strcmp(t, want) : !t;
+
+	free(t);
+	return ok;
+}
+
+static void t_base64(void)
+{
+	/* RFC 4648 section 10 */
+	static const char *const vec[][2] = {
+		{ "", "" }, { "f", "Zg==" }, { "fo", "Zm8=" }, { "foo", "Zm9v" },
+		{ "foob", "Zm9vYg==" }, { "fooba", "Zm9vYmE=" }, { "foobar", "Zm9vYmFy" },
+	};
+	uint8_t bin[255];
+	char *e, *d;
+	size_t i, n;
+
+	for (i = 0; i < sizeof(vec) / sizeof(vec[0]); i++) {
+		e = rp_b64_encode(vec[i][0], strlen(vec[i][0]));
+		CHECK(e && !strcmp(e, vec[i][1]));
+		free(e);
+		CHECK(b64_is(vec[i][1], vec[i][0]));
+	}
+	/* every byte but NUL, + and / included */
+	for (i = 0; i < sizeof(bin); i++)
+		bin[i] = (uint8_t)(255 - i);
+	e = rp_b64_encode(bin, sizeof(bin));
+	CHECK(e && strchr(e, '+') && strchr(e, '/'));
+	/* the limit is the text length: exactly max_out fits, one more does not */
+	d = e ? rp_b64_decode(e, strlen(e), sizeof(bin), &n) : NULL;
+	CHECK(d && n == sizeof(bin) && !memcmp(d, bin, sizeof(bin)) && !d[n]);
+	free(d);
+	CHECK(e && !rp_b64_decode(e, strlen(e), sizeof(bin) - 1, &n));
+	free(e);
+	/* line breaks */
+	CHECK(b64_is("Zm9v\r\nYmFy\n", "foobar") && b64_is(" Zg = =", "f"));
+	/* foreign characters, also the URL alphabet and bytes over 127 */
+	CHECK(b64_is("Zm9*", NULL) && b64_is("Zm9_", NULL) && b64_is("Zm9-", NULL) &&
+	      b64_is("Zm9\xff", NULL) && b64_is("Zm9\t", NULL));
+	/* padding: missing, too much, in the middle */
+	CHECK(b64_is("Zg", NULL) && b64_is("Zg=", NULL) && b64_is("Z", NULL) &&
+	      b64_is("Z===", NULL) && b64_is("Zm9v=", NULL) && b64_is("Zm9v====", NULL) &&
+	      b64_is("====", NULL) && b64_is("Zg==Zg==", NULL) && b64_is("Zm=v", NULL));
+	/* a NUL in the input, in the text ("a\0b") and at its end ("a\0") */
+	CHECK(!rp_b64_decode("Zm9v\0Zm9", 8, 64, &n));
+	CHECK(b64_is("YQBi", NULL) && b64_is("YQA=", NULL));
+	/* refused by its length: nothing of it is read */
+	CHECK(!rp_b64_decode("A", (size_t)1 << 30, 16384, &n));
+}
+
 int main(void)
 {
 	t_names();
@@ -472,6 +526,7 @@ int main(void)
 	t_mf_check();
 	t_radio_values();
 	t_perf();
+	t_base64();
 	if (fails) {
 		fprintf(stderr, "%d failure(s)\n", fails);
 		return 1;

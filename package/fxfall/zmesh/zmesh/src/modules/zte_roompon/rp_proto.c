@@ -386,6 +386,84 @@ uint8_t *rp_hex_decode(const char *hex, size_t *outlen)
 	return out;
 }
 
+static const char b64_chars[] =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+char *rp_b64_encode(const void *in, size_t len)
+{
+	const uint8_t *p = in;
+	char *out, *o;
+	size_t i;
+
+	if (len > SIZE_MAX / 4)
+		return NULL;
+	o = out = malloc((len + 2) / 3 * 4 + 1);
+	if (!out)
+		return NULL;
+	for (i = 0; i < len; i += 3) {
+		size_t left = len - i;
+		uint32_t v = (uint32_t)p[i] << 16;
+
+		if (left > 1)
+			v |= (uint32_t)p[i + 1] << 8;
+		if (left > 2)
+			v |= p[i + 2];
+		*o++ = b64_chars[v >> 18];
+		*o++ = b64_chars[v >> 12 & 63];
+		*o++ = left > 1 ? b64_chars[v >> 6 & 63] : '=';
+		*o++ = left > 2 ? b64_chars[v & 63] : '=';
+	}
+	*o = '\0';
+	return out;
+}
+
+char *rp_b64_decode(const char *in, size_t inlen, size_t max_out, size_t *outlen)
+{
+	size_t i, n = 0, chars = 0, pad = 0;
+	unsigned int bits = 0;
+	uint32_t acc = 0;
+	char *out;
+
+	/* too long by its length alone, with room for line breaks */
+	if (inlen / 2 > max_out + 2)
+		return NULL;
+	out = malloc(max_out + 1);
+	if (!out)
+		return NULL;
+	for (i = 0; i < inlen; i++) {
+		const char *c;
+		uint8_t b;
+
+		if (in[i] == '\r' || in[i] == '\n' || in[i] == ' ')
+			continue;
+		if (in[i] == '=') {
+			pad++;
+			continue;
+		}
+		c = in[i] ? strchr(b64_chars, in[i]) : NULL;
+		if (!c || pad)
+			goto bad;
+		acc = (acc << 6 | (uint32_t)(c - b64_chars)) & 0xffff;
+		chars++;
+		bits += 6;
+		if (bits < 8)
+			continue;
+		bits -= 8;
+		b = (uint8_t)(acc >> bits);
+		if (!b || n == max_out)
+			goto bad;
+		out[n++] = (char)b;
+	}
+	if (pad > 2 || (chars + pad) % 4)
+		goto bad;
+	out[n] = '\0';
+	*outlen = n;
+	return out;
+bad:
+	free(out);
+	return NULL;
+}
+
 char *rp_zscp_body_text(const uint8_t *b, size_t len, size_t max_out,
 			size_t *outlen)
 {
