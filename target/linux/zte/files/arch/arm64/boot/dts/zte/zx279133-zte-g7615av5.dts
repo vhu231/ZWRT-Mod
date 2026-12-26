@@ -312,6 +312,13 @@
 		#gpio-cells = <2>;
 		zte,fttr-i2c = <&fttr_i2c>;
 		ux3326-reset-gpios = <&zx279201 6 GPIO_ACTIVE_LOW>;
+		/*
+		 * GPIO0 (POWER_VCC3V3_CTRL) and GPIO1 (WIFI_3_3V_CTL) are outputs
+		 * driven low in the stock board table (vid 104). As inputs they
+		 * read low on the units checked, do not depend on it.
+		 * <mask value> on 0x38: levels [7:0], directions [23:16], 1 = input.
+		 */
+		zte,gpio-init = <0x00030003 0x00000000>;
 
 		ports {
 			#address-cells = <1>;
@@ -531,6 +538,36 @@
 &woe {
 	memory-region = <&woe_ddr_reserved>;
 	status = "okay";
+};
+
+/*
+ * Wi-Fi supplies: WIFI_1DOT8V (GPIO20), WIFI_3DOT3V (GPIO21) and WIFI_1V
+ * (GPIO37) are driven high at boot by the stock kernel as well. U-Boot already
+ * does so on the units checked.
+ */
+&gpio1 {
+	wifi-1v8-hog {
+		gpio-hog;
+		gpios = <4 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-1v8";
+	};
+
+	wifi-3v3-hog {
+		gpio-hog;
+		gpios = <5 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-3v3";
+	};
+};
+
+&gpio2 {
+	wifi-1v-hog {
+		gpio-hog;
+		gpios = <5 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "wifi-1v";
+	};
 };
 
 /*
