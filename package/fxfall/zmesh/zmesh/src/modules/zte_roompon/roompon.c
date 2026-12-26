@@ -102,6 +102,7 @@
 #define RP_KEEP_STA		(6U * 1024U)
 #define RP_KEEP_ALARM		(8U * 1024U)
 #define RP_KEEP_ANSWER		(64U * 1024U)	/* device info, upgrade answer */
+#define RP_MAX_POST_S		(16U * 1024U)	/* report text in a Post_S (stock frame limit) */
 #define RP_MAX_WBUF		65536	/* unsent answer bytes per connection */
 /*
  * Sends to slaves under way at once (one per slave, at most this many in
@@ -2057,7 +2058,7 @@ static bool poll_pending(const struct rp_slave *s)
 /* ------------------------------------------------------------------ */
 /* inbound JSON                                                        */
 
-static void conn_reply(struct rp_conn *c, json_object *resp);
+static void conn_reply(struct rp_conn *c, json_object *resp, bool type_byte);
 
 /*
  * Any frame received from the slave: it is online. Not so in the first
@@ -2239,9 +2240,88 @@ static void sta_note(struct rp_slave *s, const char *key, bool joined)
 	json_object_object_add(s->sta_ev, key, json_object_new_boolean(joined));
 }
 
+static json_object *parse_body_json(const uint8_t *b, size_t len);
+
+/*
+ * The other envelope of a report (G1612-C; stock master G100L /bin/fttr
+ * 0x15694): {"RPCMethod":"Post_S","ID":n,"Version":..,"Parameter":"<text>"},
+ * the text being the report as JSON, plain or in base64. The report goes into
+ * root as "parameter", with the key names of the plain Post added; NULL when
+ * there is none.
+ */
+static json_object *post_s_open(json_object *root, bool *b64)
+{
+	static const char *const names[][2] = {
+		{ "Mac", "MAC" },
+		{ "ModelName", "DeviceType" },
+		{ "ManuFacture", "Manufacturer" },
+		{ "SubOUI", "ManufacturerOUI" },
+	};
+	json_object *v, *p;
+	const char *txt;
+	size_t len, i;
+
+	if (!json_object_object_get_ex(root, "Parameter", &v) ||
+	    !json_object_is_type(v, json_type_string))
+		return NULL;
+	txt = json_object_get_string(v);
+	len = (size_t)json_object_get_string_len(v);
+	p = len <= RP_MAX_POST_S ? parse_body_json((const uint8_t *)txt, len) : NULL;
+	if (!p) {
+		char *dec = rp_b64_decode(txt, len, RP_MAX_POST_S, &len);
+
+		if (!dec)
+			return NULL;
+		rp_log_json("rx Post_S", NULL, dec);
+		p = parse_body_json((const uint8_t *)dec, len);
+		free(dec);
+		if (!p)
+			return NULL;
+		*b64 = true;
+	}
+	for (i = 0; i < ARRAY_SIZE(names); i++)
+		if (json_object_object_get_ex(p, names[i][0], &v) &&
+		    !json_object_object_get_ex(p, names[i][1], NULL))
+			json_object_object_add(p, names[i][1], json_object_get(v));
+	json_object_object_add(root, "parameter", p);
+	return p;
+}
+
+/*
+ * Answer to a Post_S (G100L 0x15b18, on failure 0x15910): the ID of the
+ * request and the result as text, in base64 when the request was.
+ */
+static json_object *post_s_reply(json_object *root, const char *cmd, bool ok, bool b64)
+{
+	json_object *resp = json_object_new_object();
+	json_object *in = json_object_new_object();
+	json_object *id;
+	const char *txt;
+	char *enc;
+
+	json_object_object_add(in, "CmdType", json_object_new_string(cmd));
+	json_object_object_add(in, "Status", json_object_new_int(0));
+	if (ok)
+		json_object_object_add(in, "STATUS", json_object_new_string("1"));
+	else
+		json_object_object_add(in, "FailReason", json_object_new_string("OTHER_REQUEST"));
+	txt = json_object_to_json_string_ext(in, JSON_C_TO_STRING_PLAIN);
+	enc = b64 ? rp_b64_encode(txt, strlen(txt)) : NULL;
+	json_object_object_add(resp, "Result", json_object_new_int(0));
+	json_object_object_add(resp, "ID",
+			       json_object_object_get_ex(root, "ID", &id) &&
+			       json_object_is_type(id, json_type_int) ?
+			       json_object_get(id) : json_object_new_int(0));
+	json_object_object_add(resp, "return_Parameter", json_object_new_string(enc ? enc : txt));
+	free(enc);
+	json_object_put(in);
+	return resp;
+}
+
 static void handle_json(const char *js, struct in_addr peer, struct in_addr local,
 			struct rp_conn *c)
 {
+	bool post_s = false, b64 = false;
 	json_object *root, *p, *resp = NULL, *v;
 	const char *method, *cmd, *mac;
 	struct rp_slave *s = NULL;
@@ -2258,9 +2338,23 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 	method = jstr(root, "rpcMethod");
 	if (!json_object_object_get_ex(root, "parameter", &p) ||
 	    !json_object_is_type(p, json_type_object)) {
-		rp_log_json("rx unhandled", NULL, js);
-		json_object_put(root);
-		return;
+		const char *m = jstr(root, "RPCMethod");
+
+		if (!m || strcasecmp(m, "Post_S")) {
+			rp_log_json("rx unhandled", NULL, js);
+			json_object_put(root);
+			return;
+		}
+		p = post_s_open(root, &b64);
+		if (!p) {
+			stat_frames_bad++;
+			rp_log_json("rx unhandled", NULL, js);
+			rp_log(LOG_INFO, "Post_S without a readable report from %s",
+			       inet_ntop(AF_INET, &peer, ipbuf, sizeof(ipbuf)));
+			json_object_put(root);
+			return;
+		}
+		post_s = true;
 	}
 	cmd = jstr(p, "CmdType");
 	mac = jstr(p, "MAC");
@@ -2276,8 +2370,16 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 		json_object_put(root);
 		return;
 	}
+	/* Stock takes nothing else in this envelope, and does not answer it. */
+	if (post_s && strcmp(cmd, "ROOMPON_SLAVE_REPORT_BR0_ADDRESS")) {
+		rp_log(LOG_INFO, "unknown CmdType %.40s in a Post_S", cmd);
+		json_object_put(root);
+		return;
+	}
 
-	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP")) {
+	/* CAP_NEW is the same report, answered as CAP (G100L 0x17b2c) */
+	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP") ||
+	    !strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP_NEW")) {
 		s = slave_get(mac);
 		if (s && slave_held(s, peer)) {
 			rp_log(LOG_WARNING, "REPORT_CAP for %s from %s ignored: slave is up at another address",
@@ -2300,8 +2402,20 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 	} else if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_BR0_ADDRESS")) {
 		const char *br0 = jstr(p, "BR0_Address");
 		json_object *copy, *pp;
+		bool ok = true;
 
-		s = slave_get(mac);
+		if (post_s) {
+			/*
+			 * Stock refuses a report without SN (G100L 0x16358). One
+			 * without a MAC is refused too (own design): it cannot be
+			 * registered here.
+			 */
+			const char *sn = jstr(p, "SN");
+			uint8_t m[6];
+
+			ok = sn && *sn && !rp_mac_parse(mac, m);
+		}
+		s = ok ? slave_get(mac) : NULL;
 		if (s && slave_held(s, peer)) {
 			/* Kept for the takeover in out_done (see slave_held). */
 			rp_log(LOG_WARNING, "BR0_ADDRESS for %s from %s held: slave is up at another address",
@@ -2400,13 +2514,17 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 							  (int)(10 - el) * 1000 + 300);
 			}
 		}
-		/* Stock answer has no rpcMethod (AV5 0x21dc0). */
-		resp = json_object_new_object();
-		pp = json_object_new_object();
-		json_object_object_add(pp, "CmdType",
-				       json_object_new_string("ROOMPON_SLAVE_REPORT_BR0_ADDRESS"));
-		json_object_object_add(pp, "Status", json_object_new_string("0"));
-		json_object_object_add(resp, "parameter", pp);
+		if (post_s) {
+			resp = post_s_reply(root, cmd, ok, b64);
+		} else {
+			/* Stock answer has no rpcMethod (AV5 0x21dc0). */
+			resp = json_object_new_object();
+			pp = json_object_new_object();
+			json_object_object_add(pp, "CmdType",
+					       json_object_new_string("ROOMPON_SLAVE_REPORT_BR0_ADDRESS"));
+			json_object_object_add(pp, "Status", json_object_new_string("0"));
+			json_object_object_add(resp, "parameter", pp);
+		}
 	} else if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_STA_INFO")) {
 		const char *parent = jstr(p, "ParentMac");
 		const char *off = jstr(p, "Ifoffline");
@@ -2454,7 +2572,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 
 	if (resp) {
 		if (c)
-			conn_reply(c, resp);
+			conn_reply(c, resp, !post_s);
 		json_object_put(resp);
 	}
 	json_object_put(root);
@@ -2981,10 +3099,18 @@ static void conn_flush(struct rp_conn *c)
 	rp_fd_add(&c->fd, RP_EV_READ);
 }
 
-static void conn_reply(struct rp_conn *c, json_object *resp)
+/*
+ * Stock answers are uncompressed and have no type byte: the length counts the
+ * JSON text only (G100L 0x236c8). Ours to a plain Post carry type 1, which the
+ * cJSON of the slave skips as white space; the G1615 is known to work with it.
+ * type_byte false: as stock.
+ */
+static void conn_reply(struct rp_conn *c, json_object *resp, bool type_byte)
 {
-	const char *js = json_object_to_json_string_ext(resp, JSON_C_TO_STRING_PLAIN);
-	size_t jl = strlen(js);
+	const char *js = json_object_to_json_string_ext(resp, type_byte ? JSON_C_TO_STRING_PLAIN :
+							JSON_C_TO_STRING_PLAIN |
+							JSON_C_TO_STRING_NOSLASHESCAPE);
+	size_t jl = strlen(js), hl = type_byte ? 5 : 4;
 	uint8_t *nb;
 
 	rp_log_json("tx", NULL, js);
@@ -2992,18 +3118,18 @@ static void conn_reply(struct rp_conn *c, json_object *resp)
 	 * A peer that sends but does not read gets no more answers. wbuf is
 	 * freed only once fully sent, so count all of it.
 	 */
-	if (c->wlen + jl + 5 > RP_MAX_WBUF) {
+	if (c->wlen + hl + jl > RP_MAX_WBUF) {
 		rp_log(LOG_INFO, "peer does not read its answers, dropping one");
 		return;
 	}
-	/* Stock answers type 1, uncompressed (PA_JSON_Sender_to_PlugC a3=0). */
-	nb = realloc(c->wbuf, c->wlen + jl + 5);
+	nb = realloc(c->wbuf, c->wlen + hl + jl);
 	if (!nb)
 		return;
 	c->wbuf = nb;
-	rp_frame_header(c->wbuf + c->wlen, RP_TYPE_JSON, jl);
-	memcpy(c->wbuf + c->wlen + 5, js, jl);
-	c->wlen += jl + 5;
+	/* without the type byte the text starts in its place */
+	rp_frame_header(c->wbuf + c->wlen, RP_TYPE_JSON, hl + jl - 5);
+	memcpy(c->wbuf + c->wlen + hl, js, jl);
+	c->wlen += hl + jl;
 	conn_flush(c);
 }
 
@@ -3660,6 +3786,7 @@ static void add_slave_summary(struct rp_slave *s, bool counts)
 	time_t now = time(NULL);
 	const char *keys[] = { "SN", "DeviceType", "Manufacturer", "HardwareVersion",
 			       "SoftwareVersion", "UpLinkType", "DhcpName", "SupportedUniPorts" };
+	json_object *ul;
 	size_t i;
 
 	rp_mac_fmt17(s->mac, mac);
@@ -3685,6 +3812,10 @@ static void add_slave_summary(struct rp_slave *s, bool counts)
 		if (v)
 			rp_bb_add_string(&bb, keys[i], v);
 	}
+	/* a number on the G1615 and the G1612-C */
+	if (json_object_object_get_ex(s->br0, "UpLinkType", &ul) &&
+	    json_object_is_type(ul, json_type_int))
+		rp_bb_add_json(&bb, "UpLinkType", ul);
 	rp_bb_add_bool(&bb, "mf", slave_supports(s, RP_EV_MF_CMDREQ));
 	rp_bb_add_bool(&bb, "zscp", slave_supports(s, RP_EV_ZSCP_OPEREQ));
 	/* absent: the radio settings sent so far were taken */

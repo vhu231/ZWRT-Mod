@@ -20,6 +20,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <json-c/json.h>
+
+#include "rp_proto.h"
 #include "zmesh_mod_abi.h"
 #include "zte_roompon.h"
 
@@ -168,13 +171,17 @@ static long num(const char *key)
 	return p ? strtol(p + strlen(k), NULL, 10) : -1;
 }
 
-/* A JSON Post as the G1615 sends it (type 1), answer read while pumping. */
-static int post(const char *js)
+/*
+ * A JSON Post as the G1615 sends it (type 1), answer read while pumping for
+ * up to ms. Returns the bytes in ans once the whole frame is in, else 0; -1
+ * when it was not sent.
+ */
+static int post_read(const char *js, char *ans, size_t cap, int ms)
 {
 	struct sockaddr_in src = { .sin_family = AF_INET }, dst = { .sin_family = AF_INET };
+	const uint8_t *u = (const uint8_t *)ans;
 	uint8_t hdr[5];
-	char ans[1024];
-	size_t len = strlen(js), got = 0;
+	size_t len = strlen(js), got = 0, want = 5;
 	uint64_t end;
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 
@@ -197,17 +204,27 @@ static int post(const char *js)
 		return -1;
 	}
 	fcntl(fd, F_SETFL, O_NONBLOCK);
-	end = now_ms() + 3000;
-	while (now_ms() < end && got < 5) {
+	end = now_ms() + (uint64_t)ms;
+	while (now_ms() < end && got < want && got < cap) {
 		ssize_t n;
 
 		pump(20);
-		n = read(fd, ans + got, sizeof(ans) - got);
+		n = read(fd, ans + got, cap - got);
 		if (n > 0)
 			got += (size_t)n;
+		if (got >= 4)
+			want = 4 + ((size_t)u[0] << 24 | (size_t)u[1] << 16 |
+				    (size_t)u[2] << 8 | u[3]);
 	}
 	close(fd);
-	return got >= 5 ? 0 : -1;
+	return got >= 5 && got == want ? (int)got : 0;
+}
+
+static int post(const char *js)
+{
+	char ans[8192];
+
+	return post_read(js, ans, sizeof(ans), 3000) > 0 ? 0 : -1;
 }
 
 static const char CAP[] =
@@ -939,6 +956,219 @@ static void t_oversized(void)
 	free(js);
 }
 
+/* The report of a G1612-C, all values fake */
+#define BR0_S(ids) "{\"CmdType\":\"ROOMPON_SLAVE_REPORT_BR0_ADDRESS\"," ids \
+	"\"DhcpName\":\"atadevice\",\"BR0_Address\":\"127.0.0.2\"," \
+	"\"ManuFacture\":\"ZTE\",\"ModelName\":\"G1612-C\",\"SubOUI\":\"001122\"," \
+	"\"UpLinkType\":1,\"SoftwareVersion\":\"V1.0.5P1T1\"}"
+#define MAC_S "\"Mac\":\"00:11:22:33:44:c1\","
+#define SN_S "\"SN\":\"ZTEGFAKE00C1\","
+
+/* A Post_S with param as its Parameter: text, or as it is with raw set. */
+static int post_s(const char *method, const char *id, const char *param, bool raw,
+		  char *ans, size_t cap, int ms)
+{
+	json_object *root = json_object_new_object();
+	int n;
+
+	json_object_object_add(root, "RPCMethod", json_object_new_string(method));
+	if (id)
+		json_object_object_add(root, "ID", json_tokener_parse(id));
+	json_object_object_add(root, "Version", json_object_new_string("V4.0"));
+	json_object_object_add(root, "Parameter", raw ? json_tokener_parse(param) :
+						  json_object_new_string(param));
+	n = post_read(json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN), ans, cap, ms);
+	json_object_put(root);
+	return n;
+}
+
+/* The same with text sent in base64 */
+static int post_s64(const char *text, char *ans, size_t cap, int ms)
+{
+	char *b = rp_b64_encode(text, strlen(text));
+	int n = post_s("Post_S", "4", b, false, ans, cap, ms);
+
+	free(b);
+	return n;
+}
+
+#define S_OK "{\"CmdType\":\"ROOMPON_SLAVE_REPORT_BR0_ADDRESS\",\"Status\":0,\"STATUS\":\"1\"}"
+#define S_FAIL "{\"CmdType\":\"ROOMPON_SLAVE_REPORT_BR0_ADDRESS\",\"Status\":0," \
+	"\"FailReason\":\"OTHER_REQUEST\"}"
+
+/*
+ * Is ans (n bytes) the stock frame (length and text, no type byte) with the
+ * three stock keys, this ID and inner as return_Parameter?
+ */
+static bool is_s_answer(const char *ans, int n, const char *id, const char *inner, bool b64)
+{
+	json_object *in = json_object_new_string(inner), *o = json_object_new_object();
+	char *b = rp_b64_encode(inner, strlen(inner));
+	const char *want;
+	bool ok;
+
+	if (b64) {
+		json_object_put(in);
+		in = json_object_new_string(b);
+	}
+	json_object_object_add(o, "Result", json_object_new_int(0));
+	json_object_object_add(o, "ID", json_tokener_parse(id));
+	json_object_object_add(o, "return_Parameter", in);
+	want = json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN |
+						 JSON_C_TO_STRING_NOSLASHESCAPE);
+	ok = n == 4 + (int)strlen(want) && !ans[0] && !ans[1] && !ans[2] &&
+	     (uint8_t)ans[3] == strlen(want) && !memcmp(ans + 4, want, strlen(want));
+	json_object_put(o);
+	free(b);
+	return ok;
+}
+
+static bool c1_listed(void)
+{
+	call("{\"op\":\"list\"}");
+	return strstr(resp, "00:11:22:33:44:c1") != NULL;
+}
+
+static void c1_forget(void)
+{
+	call("{\"op\":\"forget\",\"mac\":\"00:11:22:33:44:c1\"}");
+	CHECK(num("status") == 0);
+}
+
+/* REPORT_CAP_NEW and Post_S of newer slaves; the older answers stay as they are */
+static void t_new_reports(void)
+{
+	static const char cap_new[] =
+		"{\"rpcMethod\":\"Post\",\"parameter\":{\"CmdType\":\"ROOMPON_SLAVE_REPORT_CAP_NEW\","
+		"\"MAC\":\"00:11:22:33:44:c1\",\"SlaveApiCapInStr\":["
+		"\"ID_FTTR_ZSCP_OPEREQ_M_TO_S\"]}}";
+	/* length, type 1, text */
+	static const char br0_ans[] = "\0\0\0\x4a\1{\"parameter\":{\"CmdType\":"
+		"\"ROOMPON_SLAVE_REPORT_BR0_ADDRESS\",\"Status\":\"0\"}}";
+	static const char cap_ans[] = "{\"rpcMethod\":\"Response\",\"parameter\":{"
+		"\"CmdType\":\"ROOMPON_SLAVE_REPORT_CAP\",\"Status\":\"0\",\"MasterCapInStr\":[\"0";
+	/* neither JSON objects nor base64 of one */
+	static const char *const bad[] = {
+		"", "{", "[]", "4", "12345678", "null", "ewo", "ewoJ", "e30*", "W10=", "bm8ganNvbg==",
+	};
+	static char a[8192], a2[8192], big[70000];
+	json_object *o, *p;
+	char *b;
+	size_t i;
+	int n, n2;
+
+	/* the answers to a plain Post, byte for byte */
+	n = post_read(BR0, a, sizeof(a), 3000);
+	CHECK(n == (int)sizeof(br0_ans) - 1 && !memcmp(a, br0_ans, sizeof(br0_ans) - 1));
+	n = post_read(CAP, a, sizeof(a), 3000);
+	CHECK(n > 5 && a[4] == 1 && !memcmp(a + 5, cap_ans, sizeof(cap_ans) - 1));
+
+	/* CAP_NEW: kept and answered as CAP */
+	CHECK(!c1_listed());
+	n2 = post_read(cap_new, a2, sizeof(a2), 3000);
+	CHECK(n2 == n && !memcmp(a, a2, (size_t)n));
+	CHECK(c1_listed());
+	call("{\"op\":\"info\",\"mac\":\"00:11:22:33:44:c1\"}");
+	CHECK(strstr(resp, "\"mf\":false") && strstr(resp, "\"zscp\":true") &&
+	      strstr(resp, "\"registered\":false"));
+
+	/* BR0_ADDRESS in base64 */
+	n = post_s64(BR0_S(SN_S MAC_S), a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_OK, true));
+	call("{\"op\":\"info\",\"mac\":\"00:11:22:33:44:c1\"}");
+	CHECK(strstr(resp, "\"registered\":true") && strstr(resp, "\"DeviceType\":\"G1612-C\"") &&
+	      strstr(resp, "\"Manufacturer\":\"ZTE\"") && strstr(resp, "\"SN\":\"ZTEGFAKE00C1\"") &&
+	      strstr(resp, "\"ManufacturerOUI\":\"001122\"") && num("UpLinkType") == 1 &&
+	      strstr(resp, "\"ip\":\"127.0.0.2\""));
+	c1_forget();
+
+	/* as plain text, method in lower case; a big and a missing ID */
+	n = post_s("post_s", "5000000000", BR0_S(SN_S MAC_S), false, a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "5000000000", S_OK, false));
+	CHECK(c1_listed());
+	c1_forget();
+	n = post_s("Post_S", NULL, BR0_S(SN_S MAC_S), false, a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "0", S_OK, false));
+	n = post_s("Post_S", "{\"a\":[1]}", BR0_S(SN_S MAC_S), false, a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "0", S_OK, false));
+	c1_forget();
+
+	/* the usual key wins over the other spelling */
+	n = post_s64(BR0_S(SN_S MAC_S "\"DeviceType\":\"G1615\","), a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_OK, true));
+	call("{\"op\":\"list\"}");
+	CHECK(strstr(resp, "\"DeviceType\":\"G1615\"") && !strstr(resp, "G1612-C"));
+	c1_forget();
+
+	/* no SN, an empty one, no MAC, a bad one: refused, not registered */
+	n = post_s64(BR0_S(MAC_S), a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_FAIL, true) && !c1_listed());
+	n = post_s64(BR0_S("\"SN\":\"\"," MAC_S), a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_FAIL, true) && !c1_listed());
+	n = post_s64(BR0_S("\"SN\":7," MAC_S), a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_FAIL, true) && !c1_listed());
+	call("{\"op\":\"status\"}");
+	n2 = (int)num("slaves");
+	n = post_s("Post_S", "4", BR0_S(SN_S), false, a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_FAIL, false));
+	n = post_s("Post_S", "4", BR0_S(SN_S "\"Mac\":\"00:11:22\","), false, a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_FAIL, false));
+	n = post_s("Post_S", "4", BR0_S(SN_S "\"Mac\":[1],"), false, a, sizeof(a), 3000);
+	CHECK(is_s_answer(a, n, "4", S_FAIL, false));
+	call("{\"op\":\"status\"}");
+	CHECK(num("slaves") == n2);
+
+	/* only BR0_ADDRESS comes this way; Post_M is what a master sends */
+	CHECK(!post_s64("{\"CmdType\":\"ROOMPON_SLAVE_REPORT_CAP\"," MAC_S "\"x\":1}",
+			a, sizeof(a), 200));
+	CHECK(!post_s64("{\"CmdType\":\"nosuch\"," MAC_S "\"x\":1}", a, sizeof(a), 200));
+	CHECK(!post_s64("{" SN_S MAC_S "\"x\":1}", a, sizeof(a), 200));
+	CHECK(!post_s("Post_M", "4", BR0_S(SN_S MAC_S), false, a, sizeof(a), 200));
+	/* no report in it */
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		CHECK(!post_s("Post_S", "4", bad[i], false, a, sizeof(a), 60));
+	CHECK(!post_s("Post_S", "4", BR0_S(SN_S MAC_S), true, a, sizeof(a), 200));
+	CHECK(!post_s("Post_S", "4", "[1]", true, a, sizeof(a), 60));
+	CHECK(!post_s("Post_S", "4", "null", true, a, sizeof(a), 60));
+	CHECK(!post_read("{\"RPCMethod\":\"Post_S\",\"ID\":4}", a, sizeof(a), 60));
+	CHECK(!post_read("{\"RPCMethod\":[4],\"Parameter\":\"e30=\"}", a, sizeof(a), 60));
+	/* a NUL in the text */
+	CHECK(!post_read("{\"RPCMethod\":\"Post_S\",\"Parameter\":\"{\\\"CmdType\\\":"
+			 "\\\"ROOMPON_SLAVE_REPORT_BR0_ADDRESS\\\"}\\u0000x\"}", a, sizeof(a), 60));
+	CHECK(!c1_listed());
+
+	/* 16 KiB of text is the most that is read, in both forms */
+	for (i = 0; i < 2; i++) {
+		size_t len = (size_t)snprintf(big, sizeof(big), "%s", BR0_S(SN_S MAC_S));
+
+		memset(big + len, ' ', 16384 - len + i);
+		big[16384 + i] = '\0';
+		n = post_s64(big, a, sizeof(a), i ? 200 : 3000);
+		CHECK(i ? !n : is_s_answer(a, n, "4", S_OK, true));
+		CHECK(c1_listed() == !i);
+		if (!i)
+			c1_forget();
+		n = post_s("Post_S", "4", big, false, a, sizeof(a), i ? 200 : 3000);
+		CHECK(i ? !n : is_s_answer(a, n, "4", S_OK, false));
+		CHECK(c1_listed() == !i);
+		if (!i)
+			c1_forget();
+	}
+	/* small as text, big in memory: not kept */
+	o = json_tokener_parse(BR0_S(SN_S MAC_S));
+	p = json_object_new_array();
+	for (i = 0; i < 2000; i++)
+		json_object_array_add(p, json_object_new_object());
+	json_object_object_add(o, "x", p);
+	b = strdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
+	json_object_put(o);
+	CHECK(b && strlen(b) < 16384 && !post_s64(b, a, sizeof(a), 200) && !c1_listed());
+	free(b);
+
+	/* the slave of the other tests is as before */
+	CHECK(post(CAP) == 0 && post(BR0) == 0);
+}
+
 static void t_tickets(void)
 {
 	long tk[20];
@@ -1223,6 +1453,7 @@ int main(void)
 	t_radio(sfd);
 	t_upgrade_model();
 	t_oversized();
+	t_new_reports();
 	t_tickets();
 	t_unbind();
 	t_mesh_switch(&sfd);
