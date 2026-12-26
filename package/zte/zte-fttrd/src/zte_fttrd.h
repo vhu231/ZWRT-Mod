@@ -206,6 +206,7 @@
 #define FTTR_RELOCK_MS		300U
 #define FTTR_ACK_MS		1000LL	/* Acknowledge of Assign_Alloc-ID, looked for at every poll */
 #define FTTR_ACK_RESENDS	2U	/* with omci_model 'stock' only */
+#define FTTR_AUDIT_FRESH_SEC	600LL	/* a MIB lost so soon after provisioning counts as a failed try */
 #define FTTR_SYNC_LOG_SEC	60LL	/* a slave's MIB data sync changes are logged this far apart */
 /*
  * A slave in O5 that hardly gets through: its OMCI runs time out, and requests
@@ -618,9 +619,15 @@ struct fttr_onu {
 	uint8_t prov_phase;	/* enum omci_prov_phase */
 	uint8_t prov_resends;
 	bool prov_failed;	/* a request the service depends on was rejected */
-	bool mib_counts;	/* the ONU maintains its MIB data sync counter */
-	bool mib_check;		/* asked for its data GEM port, because the counter is 0 */
-	bool mib_zero_logged;	/* the answer to that is in the log */
+	bool mib_counts;	/* its MIB data sync was not 0 since it was provisioned */
+	/* Asked for its service objects, because the counter is 0 */
+	uint8_t audit_step;	/* 1: ME 268, 2: ME 47, 0: no answer awaited */
+	bool audit_bp;		/* it took the bridge port of the data GEM */
+	uint8_t audit_lost;	/* unanswered in a row */
+	uint8_t audit_logged;	/* outcomes in the log, OMCI_AUDIT_* */
+	uint16_t audit_tid;
+	int64_t audit_ms;
+	uint8_t audit_c[2][5];	/* result, mask and value of both answers */
 	bool sync_have;		/* MIB data sync read since it was provisioned */
 	uint8_t sync_last;	/* that value, or the one last logged */
 	int64_t sync_log_mono;	/* a change was logged, 0 = never */

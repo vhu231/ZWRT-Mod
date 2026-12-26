@@ -73,7 +73,14 @@ static struct slave {
 	unsigned int ackn;
 	bool alloc;		/* has its data Alloc-ID */
 	uint8_t again_res;	/* result of a Create of its data GEM in the second pass */
-	uint8_t gem_res;	/* result of a Get on its GEM port */
+	/* Instances of ME 268, 47, 341 and 296 with the port or the TP pointer */
+	struct sim_obj {
+		uint16_t me, inst, val;
+	} obj[32];
+	unsigned int objn;
+	uint8_t gem_res;	/* result of a Get on its GEM port, instead of the right one */
+	bool no_attr;		/* result 0 without attributes for its GEM and bridge ports */
+	bool echo;		/* result 0, the mask and zeros for its bridge ports */
 	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
 	int64_t said_us;	/* last PLOAMu */
@@ -459,6 +466,7 @@ static void sim_mib(struct slave *s, struct zx201_omci_frame *f, const uint8_t *
 	f->content[3] = act == 9U && me == 2U ? s->sync : f->content[3];
 	switch (act) {
 	case 4U:
+	case 6U:
 	case 8U:
 		if (act == 8U && me == 2U)
 			s->sync = s->counts ? req[2] : s->sync;
@@ -490,6 +498,68 @@ static void sim_mib(struct slave *s, struct zx201_omci_frame *f, const uint8_t *
 		break;
 	default:
 		break;
+	}
+}
+
+static struct sim_obj *sim_find(struct slave *s, uint16_t me, uint16_t inst)
+{
+	for (unsigned int i = 0; i < s->objn; i++)
+		if (s->obj[i].me == me && s->obj[i].inst == inst)
+			return &s->obj[i];
+	return NULL;
+}
+
+/* It loses all it was told, as when its OMCI process starts again */
+static void lose_mib(struct slave *s)
+{
+	s->objn = 0;
+	s->sync = 0;
+}
+
+/* The objects the MIB audit and omci_pm deal with */
+static void sim_objects(struct slave *s, struct zx201_omci_frame *f, const uint8_t *req)
+{
+	const uint16_t me = ntohs(f->me_class_be), inst = ntohs(f->me_inst_be);
+	const uint8_t act = f->msg_type & 0x1fU;
+	const bool pm = me == 341U || me == 296U;
+	struct sim_obj *o = sim_find(s, me, inst);
+
+	if (act == 15U)
+		s->objn = 0;
+	if (me != 268U && me != 47U && !pm)
+		return;
+	if (act == 4U) {
+		if (o && pm)
+			f->content[0] = 7U;
+		if (!o) {
+			assert(s->objn < sizeof(s->obj) / sizeof(s->obj[0]));
+			o = &s->obj[s->objn++];
+		}
+		*o = (struct sim_obj){ me, inst, get16(&req[me == 47U ? 4 : 0]) };
+	} else if (act == 6U) {
+		if (o)
+			*o = s->obj[--s->objn];
+		else
+			f->content[0] = 5U;
+	} else if (act == 9U || act == 28U) {
+		memset(f->content, 0, sizeof(f->content));
+		if (!pm && s->no_attr)
+			return;
+		if (me == 268U && s->gem_res) {
+			f->content[0] = s->gem_res;
+			return;
+		}
+		if (!o) {
+			f->content[0] = 5U;
+			return;
+		}
+		memcpy(&f->content[1], req, 2);
+		if (me == 47U && s->echo)
+			return;
+		if (!pm)
+			put16(&f->content[3], o->val);
+		for (unsigned int i = 0; act == 28U && i < 24U; i++)
+			f->content[3U + i] = (uint8_t)(i + 1U);
 	}
 }
 
@@ -544,8 +614,7 @@ static ssize_t sim_send(int fd, const void *buf, size_t n, int flags)
 		sim_mib(&sl[i], &f, ((const struct zx201_omci_frame *)buf)->content);
 		if ((f.msg_type & 0x1fU) == 15U)
 			sl[i].resets++;
-		if ((f.msg_type & 0x1fU) == 9U && ntohs(f.me_class_be) == 268U)
-			f.content[0] = sl[i].gem_res;
+		sim_objects(&sl[i], &f, ((const struct zx201_omci_frame *)buf)->content);
 		if ((f.msg_type & 0x1fU) == 4U && ntohs(f.me_inst_be) == 0x100U &&
 		    ctx.onus[i].omci_second)
 			f.content[0] = sl[i].again_res;
@@ -817,7 +886,7 @@ static void test_loss_over(void)
 	run(60, false);
 	assert(!ctx.onus[1].omci_loss);
 	sl[1].mute_me = 266;
-	sl[1].sync = 0;
+	lose_mib(&sl[1]);
 	run(3600, false);
 	assert(ctx.onus[1].state == ONU_STATE_O5_OPERATION);
 	assert(ctx.onus[1].omci_timeouts >= FTTR_REREG_TIMEOUTS);
@@ -833,7 +902,7 @@ static void test_no_sync_count(void)
 	sl[1].sync = 0;
 	run(600, false);
 	assert(ctx.onus[1].state == ONU_STATE_OMCI_SYNCED && sl[1].resets == 1U);
-	assert(ctx.onus[1].mib_zero_logged && !ctx.onus[1].prov_tries);
+	assert(ctx.onus[1].audit_logged == OMCI_AUDIT_THERE && !ctx.onus[1].prov_tries);
 	sl[1].gem_res = 2;		/* not supported: says nothing */
 	run(600, false);
 	assert(sl[1].resets == 1U);
@@ -851,7 +920,7 @@ static void test_no_sync_count(void)
 	sl[1].gem_res = 0;
 	sl[1].sync = 1;
 	run(60, false);
-	sl[1].sync = 0;
+	lose_mib(&sl[1]);
 	run(10, false);
 	assert(sl[1].resets == 3U + FTTR_OMCI_MAX_TRIES);
 	assert(sl[1].regs == 1U && sl[0].regs == 1U && sl[0].resets == 1U && !laser_restarts);
@@ -1577,15 +1646,18 @@ static void test_omci_stock(void)
 		expect_stock(!(k & 1), false);
 		assert(tcount(true, 0x08, 0) == 1U && tcount(true, 0x0a, 0) == 1U);
 
-		/* The MIB audit: a slave that never counts is not provisioned over
-		 * and over, a lost MIB is still found by its missing GEM
+		/* The MIB audit: a data sync of 0 alone is no reason to provision
+		 * again, a lost MIB is found by its missing GEM
 		 */
 		n = sl[0].resets;
 		run(300, false);
 		assert(sl[0].resets == n);
 		sl[0].sync = 0;
 		run(300, false);
-		assert(sl[0].resets == n + (k & 1));
+		assert(sl[0].resets == n);
+		lose_mib(&sl[0]);
+		run(300, false);
+		assert(sl[0].resets == n + 1U);
 		sl[0].gem_res = 4;
 		n = sl[0].resets;
 		sl[0].sync = 0;
@@ -1727,6 +1799,81 @@ static void test_omci_stock(void)
 	assert(ctx.onus[0].omci_accepted == 17U && tcount(true, 0x0a, 0) == 1U);
 	tslave = -1;
 	printf("omci_model 'stock': passed\n");
+}
+
+static void do_wait(void)
+{
+	run(60, false);
+}
+
+/* MIB data sync 0 in service, with either model and a slave that counts */
+static void test_audit(void)
+{
+	static const char there[] = "is 0, service still there, left alone (ME 268 result 0 mask 0x8000 "
+				    "value 0x0100; ME 47 result 0 mask 0x1000 value 0x0100)";
+	struct slave *s = &sl[0];
+
+	for (int k = 0; k < 2; k++) {
+		model_up(k, FTTR_DBA_STATIC, false, true, true);
+		run(10, false);
+		assert(ctx.onus[0].mib_counts && ctx.onus[0].audit_bp && !ctx.onus[0].audit_logged);
+
+		/* Everything is there: said once, never provisioned again */
+		s->sync = 0;
+		assert(logged(do_wait, there) == 1U);
+		s->sync = 3;
+		run(60, false);
+		s->sync = 0;
+		assert(!logged(do_wait, there) && s->resets == 1U);
+
+		/* Nothing is: once, and at the next poll of the counter */
+		lose_mib(s);
+		run(6, false);
+		assert(s->resets == 2U);
+		run(60, false);
+		assert(s->resets == 2U && ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+
+		/* One object missing or another one */
+		*sim_find(s, 47, 0x0101) = s->obj[--s->objn];
+		s->sync = 0;
+		assert(logged(do_wait, "lost its MIB (ME 47 result 5 ") == 1U && s->resets == 3U);
+		sim_find(s, 268, 0x0100)->val = 0x0101;
+		s->sync = 0;
+		assert(logged(do_wait, "lost its MIB (ME 268 result 0 mask 0x8000 value 0x0101,") == 1U);
+		assert(s->resets == 4U && ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
+
+		/* Result 0 without the attribute says nothing */
+		s->no_attr = true;
+		s->sync = 0;
+		assert(logged(do_wait, "no usable answer about its service, left alone (ME 268 result 0 mask 0x0000") == 1U);
+		run(600, false);
+		assert(s->resets == 4U && !logged(do_wait, "MIB"));
+		s->no_attr = false;
+
+		/* No answer at all neither */
+		s->mute_me = 268;
+		s->mute_get = true;
+		assert(logged(do_wait, "without an answer") == 1U && s->resets == 4U);
+		s->mute_me = 0;
+
+		/* A value that is wrong however often it is provisioned: not for ever */
+		s->echo = true;
+		for (int i = 0; i < 3600; i++) {
+			s->sync = 0;
+			run(1, false);
+		}
+		assert(s->resets > 4U && s->resets <= 4U + 7U * FTTR_OMCI_MAX_TRIES);
+		assert(ctx.onus[0].audit_logged & OMCI_AUDIT_GIVEN_UP);
+	}
+
+	/* The bridge port was refused when it was provisioned: not asked for */
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	ctx.onus[0].audit_bp = false;
+	*sim_find(s, 47, 0x0101) = s->obj[--s->objn];
+	s->sync = 0;
+	run(60, false);
+	assert(s->resets == 1U && ctx.onus[0].audit_logged == OMCI_AUDIT_THERE);
+	printf("MIB audit: passed\n");
 }
 
 static void gasp(int i)
@@ -1872,7 +2019,7 @@ static void test_solo_omci_relock(void)
 {
 	start(FTTR_LOID_LEGACY, 0);
 	sl[1].here = false;
-	sl[0].sync = 0U;
+	lose_mib(&sl[0]);
 	sl[0].mute_me = 266U;
 	cure_mute_on_relight = true;
 	run(120, false);
@@ -1911,7 +2058,7 @@ static void test_solo_omci_relock_bounds(void)
 {
 	start(FTTR_LOID_LEGACY, 0);
 	sl[1].here = false;
-	sl[0].sync = 0U;
+	lose_mib(&sl[0]);
 	sl[0].mute_me = 266U;
 	cure_mute_on_relight = false;
 	run(3600, false);
@@ -1922,7 +2069,7 @@ static void test_solo_omci_relock_bounds(void)
 
 	/* Second slave in service: wedged slave must not bounce the laser */
 	start(FTTR_LOID_LEGACY, 0);
-	sl[0].sync = 0U;
+	lose_mib(&sl[0]);
 	sl[0].mute_me = 266U;
 	cure_mute_on_relight = false;
 	run(600, false);
@@ -1971,6 +2118,7 @@ int main(void)
 	test_messages();
 	test_diag();
 	test_omci_stock();
+	test_audit();
 	test_auth_timeouts();
 	test_solo_omci_relock();
 	test_solo_omci_relock_bounds();
