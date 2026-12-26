@@ -1064,9 +1064,20 @@ function renderClientBandPills(c) {
 		out.push(pill('cyan', _('Pin Node:') + (c.pinned_node_name || c.pinned_node)));
 	if (c.pinned_band === '2g' || c.pinned_band === '5g')
 		out.push(pill('purple', c.pinned_band === '2g' ? _('Pin 2.4G') : _('Pin 5G')));
+	/* Listed under a node's Wi-Fi, so it got in all the same */
 	if (c.blocked)
-		out.push(pill('err', _('Wi-Fi blocked')));
+		out.push((c.conn_type === 'wired' || c.conn_type === 'lan') ? pill('err', _('Wi-Fi blocked')) :
+			pill('warn', _('Wi-Fi blocked, but still connected')));
 	return out;
+}
+
+/* Names of the online nodes that do not enforce the MAC list */
+function noBlockNodes(nodes) {
+	return (Array.isArray(nodes) ? nodes : []).filter(function(n) {
+		return n.online !== false && n.capabilities && n.capabilities.block === false;
+	}).map(function(n) {
+		return n.alias || n.hostname || n.node_id;
+	});
 }
 
 function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) {
@@ -1076,6 +1087,7 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 	var isWifi = (c.conn_type !== 'wired' && c.conn_type !== 'lan');
 	var canSteer = isWifi && !(curNode.capabilities && curNode.capabilities.steer === false);
 	var canKick = isWifi && !(curNode.capabilities && curNode.capabilities.kick === false);
+	var noBlock = isWifi ? noBlockNodes(nodes) : [];
 	var initTarget = '';
 	var steerCandidates = nodes.filter(function(n) {
 		return n.role !== 'master' && n.online !== false &&
@@ -1252,6 +1264,9 @@ function openClientActionModal(client, currentNode, allNodes, onDone, onCancel) 
 				].concat(renderClientBandPills(c))),
 				c.conn_type === 'wired' ? E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:10px;' },
 					_('This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN.')) : '',
+				noBlock.length ? E('div', { 'class': 'zmesh-sub', 'style': 'margin-bottom:10px;' }, [
+					_('These nodes cannot keep a blocked client out:') + ' ' + noBlock.join(', ')
+				]) : '',
 				mapEl,
 				E('div', { 'class': 'button-row', 'style': 'display:flex;gap:8px;justify-content:flex-end;align-items:center;flex-wrap:wrap;margin-top:14px;' }, [
 					E('button', {
@@ -1493,6 +1508,7 @@ return baseclass.extend({
 	confirmModal: confirmModal,
 	renderPortStrip: renderPortStrip,
 	renderClientBandPills: renderClientBandPills,
+	noBlockNodes: noBlockNodes,
 	openClientActionModal: openClientActionModal,
 	openAgentlessAdoptModal: openAgentlessAdoptModal,
 	renderMeshTopologySvg: renderMeshTopologySvg

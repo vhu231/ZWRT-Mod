@@ -215,6 +215,9 @@ msgstr ""
 msgid "Wi-Fi blocked"
 msgstr ""
 
+msgid "Wi-Fi blocked, but still connected"
+msgstr ""
+
 msgid "Client Alias"
 msgstr ""
 
@@ -294,6 +297,9 @@ msgid "Block Wi-Fi Access"
 msgstr ""
 
 msgid "This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
+msgstr ""
+
+msgid "These nodes cannot keep a blocked client out:"
 msgstr ""
 
 msgid "Client alias saved"
@@ -2021,13 +2027,16 @@ msgstr ""
 msgid "Blacklist (listed clients cannot connect)"
 msgstr ""
 
-msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it"
+msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. EasyMesh and stock ZTE nodes take the blacklist if they support it, never the whitelist"
 msgstr ""
 
 msgid "The list is empty"
 msgstr ""
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
+msgstr ""
+
+msgid "These nodes do not enforce the list, a client it keeps out can still connect there:"
 msgstr ""
 
 msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"

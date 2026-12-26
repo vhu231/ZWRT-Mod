@@ -91,6 +91,24 @@ check([ cli('wifi'), cli('wired'), cli('wired', 'wifi'), cli('wifi', 'wired') ],
 global.__sync = 0;
 r = m.client_action.call({ args: { payload: { mac: C, action: 'unban' } } });
 check([ r.ok, r.count, glob_opt('acl_mac'), global.__sync ], [ true, 0, null, 1 ], 'client unblocked');
+/* The list saved on the page: nodes without it are told what changed, before zmeshd restarts */
+const X = '02:00:00:00:00:24', Y = '02:00:00:00:00:25';
+const bnode = (mac, proto, block) => ({ al_mac: mac, online: true, proto_id: proto, capabilities: { block } });
+writefile(D + '/nodes', sprintf('%J', { jsonrpc: '2.0', result: { nodes: [
+	bnode(S, 'zte_oem', true), bnode(X, 'zmesh_ext', true), bnode(Y, 'easymesh', false) ] } }));
+const save = (mode, ...macs) => {
+	writefile(D + '/ctl.args', '');
+	const res = m.save_advanced.call({ args: { payload: { acl_mode: mode, acl_macs: macs } } });
+	return res.ok ? sent() : res;
+};
+const acl_req = (act, mac) => `node-action ${S} ${act} ` + sprintf('%J', { sta_mac: mac });
+check(save('deny', C, X), [ acl_req('block', C), acl_req('block', X) ], 'list saved: new entries sent');
+check(save('deny', C), [ acl_req('unblock', X) ], 'entry taken off: unblocked');
+check(save('deny', C), [], 'same list: nothing sent');
+check(save('disabled', C), [ acl_req('unblock', C) ], 'list off: unblocked');
+conf("config node\n\toption node_id '" + Y + "'\n\toption alias 'Attic'\n");
+r = m.client_action.call({ args: { payload: { mac: C, action: 'ban' } } });
+check([ r.ok, r.remote_dispatched, index(r.warning, '：Attic') >= 0 ], [ true, 2, true ], 'a node that cannot block: named');
 check(m.get_config.call({}).acl_mlo, false, 'no MLO AP');
 writefile(D + '/etc/wireless', "config wifi-iface 'mlo'\n\toption mode 'ap'\n\tlist device 'radio0'\n\tlist device 'radio1'\n");
 check(m.get_config.call({}).acl_mlo, true, 'MLO AP: the page warns');

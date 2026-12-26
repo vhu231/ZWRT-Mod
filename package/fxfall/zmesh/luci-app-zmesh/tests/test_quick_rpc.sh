@@ -23,6 +23,7 @@ cat > "$T/zmesh-ctl" <<EOS
 shift 2
 echo "\$*" >> "$T/ctl.args"
 [ "\$1" = nodes ] && exec cat "$T/nodes"
+[ "\$1 \$2" = "node-action 02:00:00:00:00:25" ] && exec echo '{"jsonrpc":"2.0","result":{"ok":false,"error":"unsupported"}}'
 echo '{"jsonrpc":"2.0","result":{"ok":true}}'
 EOS
 chmod +x "$T/zmesh-ctl"

@@ -2348,7 +2348,8 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			firmware_upgrade: true,
 			ports: length(port_info.ports) > 0,
 			steer: true,
-			kick: true
+			kick: true,
+			block: !length(wifi_info.radios) || local_wifi_managed(g)
 		}
 	});
 
@@ -2386,7 +2387,9 @@ function build_topology_nodes(uci, g, live_status, raw_nodes, acl_mode, acl_list
 			firmware_upgrade: can_fw_upg,
 			ports: (raw_caps.ports != null) ? !!raw_caps.ports : (length(r_ports) > 0),
 			steer: (raw_caps.steer != null) ? !!raw_caps.steer : true,
-			kick: (raw_caps.kick != null) ? !!raw_caps.kick : true
+			kick: (raw_caps.kick != null) ? !!raw_caps.kick : true,
+			/* false: a client on the MAC list can still use this node */
+			block: raw_caps.block
 		};
 		const lstate = (r.light_state != null) ? +r.light_state : -1;
 		const led_str = (lstate == 1) ? 'on' : ((lstate == 0) ? 'off' : '');
@@ -2826,6 +2829,26 @@ function remote_nodes(local_id) {
 
 function raw_node_mac(n) {
 	return lc(trim('' + (n.al_mac || n.node_id || '')));
+}
+
+/* Block or unblock @macs on the nodes at once; returns those that refused */
+function nodes_block(rnodes, act, macs) {
+	const uci = cursor();
+	uci.load('zmesh');
+	const overrides = read_node_overrides(uci);
+	const refused = [];
+	for (let r in rnodes) {
+		if (r.online === false)
+			continue;
+		const nid = raw_node_mac(r);
+		let ok = true;
+		for (let mac in macs)
+			if (!ctl_result(call_ctl([ 'node-action', nid, act, sprintf('%J', { sta_mac: mac }) ])).ok)
+				ok = false;
+		if (!ok)
+			push(refused, lookup_override(overrides, nid).alias || r.name || nid);
+	}
+	return refused;
 }
 
 /* The APs of a node: { bssid, band, ssid, channel, bw } */
@@ -4271,6 +4294,9 @@ const methods = {
 			const woe_st = woe_status();
 			if (p.wps_gate_1905 != null)
 				uci.set('zmesh', 'global', 'wps_gate_1905', p.wps_gate_1905 ? '1' : '0');
+			const old_deny = (uci.get('zmesh', 'global', 'acl_mode') == 'deny') ?
+				read_acl_list(uci.get_all('zmesh', 'global')) : [];
+			const new_deny = (acl_mode == 'deny') ? valid_macs : [];
 			uci.set('zmesh', 'global', 'acl_mode', acl_mode);
 			uci.delete('zmesh', 'global', 'acl_macs');
 			if (length(valid_macs) > 0)
@@ -4300,8 +4326,17 @@ const methods = {
 			const is_en = (uci.get('zmesh', 'global', 'enabled') == '1');
 			if (getenv('ZMESH_DRY_RUN') == '1')
 				return { ok: true, enabled: is_en, service_running: false, roam_11r: r11r_mode, woe: woe_st, woe_reboot_required: !!woe_st.reboot_required };
-			if (is_en)
+			if (is_en) {
+				/* Our agents get the list with their settings, the others only what changes */
+				const added = filter(new_deny, (x) => !(x in old_deny));
+				const removed = filter(old_deny, (x) => !(x in new_deny));
+				if (length(added) || length(removed)) {
+					const others = filter(remote_nodes(''), (n) => n.proto_id != 'zmesh_ext' && n.capabilities?.block);
+					nodes_block(others, 'block', added);
+					nodes_block(others, 'unblock', removed);
+				}
 				sync_local_wifi(true);
+			}
 			const running = is_en ? ensure_zmeshd(true, false, null) : false;
 			sched_reload();
 			return { ok: true, enabled: is_en, service_running: running, roam_11r: r11r_mode, woe: woe_st, woe_reboot_required: !!woe_st.reboot_required };
@@ -4788,24 +4823,16 @@ const methods = {
 				uci.commit('zmesh');
 
 				/* Before zmeshd is restarted with the new list: it forgets its nodes then */
-				let remote_ok = 0;
-				const not_done = [];
-				const remote_act = (act == 'ban') ? 'block' : 'unblock';
-				for (let r in rnodes) {
-					if (r.online === false)
-						continue;
-					const br = ctl_result(call_ctl([ 'node-action', raw_node_mac(r), remote_act, sprintf('%J', { sta_mac: mac }) ]));
-					if (br.ok)
-						remote_ok++;
-					else
-						push(not_done, r.name || raw_node_mac(r));
-				}
+				const not_done = nodes_block(rnodes, (act == 'ban') ? 'block' : 'unblock', [ mac ]);
+				const remote_ok = length(filter(rnodes, (r) => r.online !== false)) - length(not_done);
 				/* The MAC filter of the local APs, then the list zmeshd sends the nodes */
 				sync_local_wifi(true);
 				ensure_zmeshd(true, false, null);
 				const notes = [];
 				if (!on_wifi)
 					push(notes, '未检测到该终端连接 Wi-Fi：黑名单只禁止它连接 Wi-Fi，不影响网线上网');
+				if (act == 'ban' && !local_wifi_managed(g))
+					push(notes, '本机的 Wi-Fi 不由本页管理，黑名单在本机不会长期生效');
 				if (length(not_done))
 					push(notes, (act == 'ban') ?
 						`以下节点不支持拉黑，该终端仍可能连上它们：${join('、', not_done)}` :

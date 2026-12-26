@@ -223,6 +223,9 @@ msgstr "锁5G"
 msgid "Wi-Fi blocked"
 msgstr "已禁止 Wi-Fi"
 
+msgid "Wi-Fi blocked, but still connected"
+msgstr "已禁止 Wi-Fi，但仍连接着"
+
 msgid "Client Alias"
 msgstr "终端备注名称"
 
@@ -303,6 +306,9 @@ msgstr "禁止连接 Wi-Fi"
 
 msgid "This client comes in through a LAN port (by cable, or behind an access point outside the mesh), so the Wi-Fi blacklist cannot stop it. To keep it off the Internet, block its MAC address with a rule for the whole device in Network → ZTE SQM, or with a firewall traffic rule from lan to wan. Neither stops traffic inside the same LAN."
 msgstr "该终端从网口接入（网线直连，或接在 Mesh 以外的 AP 下），Wi-Fi 黑名单拦不住它。要禁止它上网，请在「网络 → ZTE 智能 SQM」的时段管控策略中按 MAC 添加整机阻断规则，或在防火墙通信规则中按 MAC 拒绝 lan 到 wan。两者都不拦截同一局域网内的互访。"
+
+msgid "These nodes cannot keep a blocked client out:"
+msgstr "以下节点无法阻止被禁止的终端接入："
 
 msgid "Client alias saved"
 msgstr "终端备注名称已保存"
@@ -2125,14 +2131,17 @@ msgstr "Wi-Fi 正按定时计划关闭，到时自动恢复。有线连接和回
 msgid "Blacklist (listed clients cannot connect)"
 msgstr "黑名单（名单中的终端不能连接）"
 
-msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. Nodes of other makers and older firmware do not take it"
-msgstr "名单对本机的所有 Wi-Fi 以及同固件节点的主 Wi-Fi 生效。其他厂商的节点和旧固件节点不接收名单"
+msgid "The list applies to all Wi-Fi networks of this unit and to the main Wi-Fi of nodes with the same firmware. EasyMesh and stock ZTE nodes take the blacklist if they support it, never the whitelist"
+msgstr "名单对本机的所有 Wi-Fi 以及同固件节点的主 Wi-Fi 生效。EasyMesh 节点和中兴原厂从机支持时会执行黑名单，白名单对它们无效"
 
 msgid "The list is empty"
 msgstr "名单为空"
 
 msgid "Wi-Fi 7 MLO networks on this unit do not use the list: a blocked client can still connect there"
 msgstr "本机的 Wi-Fi 7 MLO 网络不使用名单：被拦截的终端仍能连上它"
+
+msgid "These nodes do not enforce the list, a client it keeps out can still connect there:"
+msgstr "以下节点不执行名单，被禁止的终端仍能连上它们："
 
 msgid "Roaming parameters, security gating, schedules, and MAC access control saved and synced"
 msgstr "漫游参数、原厂安全门控、定时计划与 MAC 访问控制已保存并同步"
