@@ -4312,6 +4312,16 @@ static void handle_rx_topo_notification(struct zmeshd_state *st,
 	}
 }
 
+/*
+ * The node may not have the MAC list: send it at @at_ms, an Ack of the last one
+ * does not count any longer. block_miss stays, only an Ack clears it.
+ */
+static void block_again(struct zmesh_node_ext *x, uint64_t at_ms)
+{
+	x->block_wait = false;
+	x->block_next_ms = at_ms;
+}
+
 /* The node @src_mac has got the last MAC list, see block_tick() */
 static void block_acked(struct zmeshd_state *st, const uint8_t src_mac[6], uint16_t mid)
 {
@@ -4366,8 +4376,7 @@ static void rx_node_bss(struct zmeshd_state *st, size_t idx, const struct zmesh_
 	for (b = 0U; b < x->bss_cnt; ++b) {
 		if (mac_list_add(old, &old_cnt, ZMESH_NODE_BSS, x->bss[b])) {
 			/* A new AP has no MAC list yet */
-			x->block_wait = false;
-			x->block_next_ms = 0ULL;
+			block_again(x, 0ULL);
 		}
 	}
 }
@@ -4416,9 +4425,7 @@ static void age_nodes(struct zmeshd_state *st, uint64_t now_ms)
 		if (st->node_ext[i].down) {
 			/* It may have rebooted: neighbours and metric policy are gone */
 			st->node_ext[i].down = false;
-			st->node_ext[i].block_wait = false;
-			st->node_ext[i].block_miss = 0U;
-			st->node_ext[i].block_next_ms = 0ULL;
+			block_again(&st->node_ext[i], 0ULL);
 			st->roam.node_sched[i].policy_pushed = false;
 			nr_push_forget(st, i);
 		}
@@ -4938,7 +4945,7 @@ static void renew_note_m2(struct zmeshd_state *st, int idx, uint8_t bands)
 	r->bands  |= bands;
 	r->all_bss = bands != ZMESH_RENEW_BANDS;
 	/* Its Wi-Fi may restart now and forget whom it keeps out */
-	st->node_ext[idx].block_next_ms = next;
+	block_again(&st->node_ext[idx], next);
 	/* The M1 of the other band may be on its way */
 	if (r->next_ms < next)
 		r->next_ms = next;
@@ -5999,6 +6006,8 @@ static void renew_profile_loaded(struct zmeshd_state *st)
 		    (pol != st->profile_policy && st->node_renew[i].rcfg) ||
 		    (crc_acl != st->profile_crc_acl && st->node_renew[i].acl))
 			memset(&st->node_renew[i], 0, sizeof(st->node_renew[i]));
+		if (crc_acl != st->profile_crc_acl)
+			block_again(&st->node_ext[i], 0ULL);
 	}
 	st->profile_crc     = crc;
 	st->profile_crc_all = crc_all;
@@ -6095,6 +6104,8 @@ static void acl_drop(struct zmeshd_state *st, const uint8_t mac[6])
 	for (i = 0U; i < st->fh.acl_cnt; ++i) {
 		if (memcmp(st->fh.acl_macs[i], mac, 6U) == 0) {
 			st->fh.acl_cnt--;
+			if (st->fh.acl_cfg_cnt > 0U)
+				st->fh.acl_cfg_cnt--;
 			memmove(st->fh.acl_macs[i], st->fh.acl_macs[st->fh.acl_cnt], 6U);
 			return;
 		}
@@ -6148,6 +6159,20 @@ static bool send_assoc_ctrl_all(struct zmeshd_state *st, size_t idx,
 	return any;
 }
 
+/* Our agents hold a request for some seconds only: the AP the client is on is enough */
+static void send_disconnect(struct zmeshd_state *st, size_t idx, const uint8_t (*sta)[6])
+{
+	uint8_t c;
+
+	for (c = 0U; c < st->node_client_cnt[idx]; ++c) {
+		const struct zmesh_client_ir *cl = &st->node_clients[idx][c].info;
+
+		if (memcmp(cl->mac, sta[0], 6U) == 0 && strcmp(cl->conn_type, "wifi") == 0 &&
+		    zmesh_is_verified_unicast_bssid(cl->bssid))
+			(void)send_assoc_ctrl(st, idx, cl->bssid, sta, 1U, true);
+	}
+}
+
 /*
  * A client is blocked or let in again on node @idx, which is told at once.
  * Returns the error, "" for none; "unsupported" to a block that will not last.
@@ -6158,22 +6183,21 @@ static const char *node_block_client(struct zmeshd_state *st, size_t idx, const 
 	const bool is_ext = strcmp(st->nodes[idx].proto_id, "zmesh_ext") == 0;
 	uint8_t sta[1][6] = { { 0U } };
 	char mac[32];
-	bool sent;
 
 	if (!json_get_str(req, "sta_mac", mac, sizeof(mac)) || !zmesh_parse_mac(mac, sta[0]))
 		return "invalid argument";
 	if (!block)
 		acl_drop(st, sta[0]);
-	/* Our agents only disconnect it, they get the whole list with the next M2 */
-	sent = st->nodes[idx].online && (block || !is_ext) &&
-	       send_assoc_ctrl_all(st, idx, (const uint8_t (*)[6])sta, 1U, block);
 	if (is_ext) {
+		/* It gets the whole list with its next M2 */
+		if (block && st->nodes[idx].online)
+			send_disconnect(st, idx, (const uint8_t (*)[6])sta);
 		*queued = (st->node_ext[idx].caps & ZMESH_EXT_CAP_ACL) != 0U;
 		return *queued ? "" : "unsupported";
 	}
 	if (!st->nodes[idx].online)
 		return "node offline";
-	if (!sent)
+	if (!send_assoc_ctrl_all(st, idx, (const uint8_t (*)[6])sta, 1U, block))
 		return "io error";
 	return (block && !node_blocks_clients(st, idx)) ? "unsupported" : "";
 }

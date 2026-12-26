@@ -251,6 +251,45 @@ static void test_silent(void)
 	age_nodes(st, 3000U);
 	block_tick(st, 3000U);
 	assert(g_reqs == 14U);
+
+	/* One that never answers and comes and goes does not count as able each time */
+	st->node_ext[i].block_miss = ZMESH_BLOCK_TRIES;
+	st->nodes[i].online = false;
+	age_nodes(st, 4000U);
+	st->nodes[i].online = true;
+	st->nodes[i].last_seen_ms = 5000U;
+	age_nodes(st, 5000U);
+	block_tick(st, 5000U);
+	assert(g_reqs == 16U && !can_block(st, i));
+	state_done(st);
+}
+
+/* A changed list goes out at once; a late Ack does not put off the one after an M2 */
+static void test_changed(void)
+{
+	struct zmeshd_state *st = new_state();
+	uint64_t t = zmesh_mono_ms();
+
+	(void)add_node(st, 1U, "easymesh");
+	set_acl(st, ZMESH_HOST_ACL_DENY, 1U);
+	renew_profile_loaded(st);
+	block_tick(st, t);
+	assert(g_reqs == 2U);
+	ack(st, 1U, g_req[1].mid);
+	renew_profile_loaded(st);
+	block_tick(st, t);
+	assert(g_reqs == 2U);
+	set_acl(st, ZMESH_HOST_ACL_DENY, 2U);
+	renew_profile_loaded(st);
+	block_tick(st, t);
+	assert(g_reqs == 4U && g_req[3].v[9] == 2U);
+
+	renew_note_m2(st, 0, ZMESH_RENEW_BANDS);
+	ack(st, 1U, g_req[3].mid);
+	block_tick(st, t);
+	assert(g_reqs == 4U);
+	block_tick(st, zmesh_mono_ms() + ZMESH_RENEW_WAIT_MS);
+	assert(g_reqs == 6U);
 	state_done(st);
 }
 
@@ -295,11 +334,14 @@ static void test_action(void)
 
 	/* Ours: disconnected now, kept out by the list in the M2 or not at all */
 	assert(!can_block(st, e) && strstr(act(st, 2U, "block", 5U), "unsupported"));
-	assert(g_reqs == 8U && is_req(&g_req[6], 2U, 0x20U, 5U, true));
+	assert(g_reqs == 6U);
+	add_sta(st, e, 5U, 0x21U);
+	assert(strstr(act(st, 2U, "block", 5U), "unsupported"));
+	assert(g_reqs == 7U && is_req(&g_req[6], 2U, 0x21U, 5U, true));
 	st->node_ext[e].caps = ZMESH_EXT_CAP_ACL;
 	assert(can_block(st, e) && strstr(act(st, 2U, "block", 5U), "\"ok\":true"));
-	assert(g_reqs == 10U && strstr(act(st, 2U, "unblock", 5U), "\"ok\":true"));
-	assert(g_reqs == 10U);
+	assert(g_reqs == 8U && strstr(act(st, 2U, "unblock", 5U), "\"ok\":true"));
+	assert(g_reqs == 8U);
 	g_reqs = 6U;
 
 	st->nodes[i].online = false;
@@ -421,8 +463,45 @@ static void test_frames(const char *proto)
 	state_done(st);
 }
 
+/* AP Operational BSS TLVs that lie about their lengths */
+static void test_hostile_bss(void)
+{
+	struct zmeshd_state *st = new_state();
+	struct zmesh_tlv_index *tl = calloc(1U, sizeof(*tl));
+	size_t i = add_node(st, 1U, "easymesh"), len, k;
+	uint8_t full[8U + 20U * 7U] = { 0U }, *v;
+
+	assert(tl);
+	full[0] = 255U;
+	full[7] = 255U;
+	for (k = 0U; k < 20U; ++k)
+		mk_mac(full + 8U + k * 7U, K_BSS, (uint8_t)(0x40U + k));
+	for (len = 0U; len <= sizeof(full); ++len) {
+		/* Of the exact size, so that ASan sees a read behind it */
+		v = malloc(len ? len : 1U);
+		assert(v);
+		memcpy(v, full, len);
+		tl->count = 1U;
+		tl->items[0].type = ZMESH_TLV_AP_OPER_BSS;
+		tl->items[0].len = (uint16_t)len;
+		tl->items[0].val = v;
+		rx_node_bss(st, i, tl);
+		assert(st->node_ext[i].bss_cnt <= ZMESH_NODE_BSS);
+		if (len > 14U) {
+			v[14] = 255U; /* SSID length */
+			rx_node_bss(st, i, tl);
+			assert(st->node_ext[i].bss_cnt == 1U);
+		}
+		free(v);
+	}
+	free(tl);
+	state_done(st);
+}
+
 int main(void)
 {
+	test_hostile_bss();
+	test_changed();
 	test_frames("easymesh");
 	test_frames("zte_oem");
 	test_list();
