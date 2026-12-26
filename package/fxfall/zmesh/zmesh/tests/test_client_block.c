@@ -293,11 +293,14 @@ static void test_action(void)
 	assert(strstr(act(st, 1U, "unblock", 5U), "\"ok\":true"));
 	assert(g_reqs == 6U && is_req(&g_req[3], 1U, 0x10U, 5U, false));
 
-	/* Ours: with the M2 or not at all */
-	assert(!can_block(st, e) && !strstr(act(st, 2U, "block", 5U), "\"ok\":true"));
+	/* Ours: disconnected now, kept out by the list in the M2 or not at all */
+	assert(!can_block(st, e) && strstr(act(st, 2U, "block", 5U), "unsupported"));
+	assert(g_reqs == 8U && is_req(&g_req[6], 2U, 0x20U, 5U, true));
 	st->node_ext[e].caps = ZMESH_EXT_CAP_ACL;
 	assert(can_block(st, e) && strstr(act(st, 2U, "block", 5U), "\"ok\":true"));
-	assert(g_reqs == 6U);
+	assert(g_reqs == 10U && strstr(act(st, 2U, "unblock", 5U), "\"ok\":true"));
+	assert(g_reqs == 10U);
+	g_reqs = 6U;
 
 	st->nodes[i].online = false;
 	assert(!strstr(act(st, 1U, "block", 5U), "\"ok\":true") && g_reqs == 6U);
@@ -332,8 +335,96 @@ static void test_action(void)
 	state_done(st);
 }
 
+static void feed(struct zmeshd_state *st, uint8_t n, const uint8_t *buf, size_t len)
+{
+	uint8_t mac[6];
+
+	mk_mac(mac, K_NODE, n);
+	(void)process_rx_cmdu(st, mac, g_ctrl, ZMESH_ETH_P_1905, buf, len, NULL);
+}
+
+/* The Topology Response of node n: one radio with the APs of @bss, @sta on @on */
+static void topo(struct zmeshd_state *st, uint8_t n, const uint8_t *bss, uint8_t nbss,
+		 uint8_t sta, uint8_t on)
+{
+	uint8_t buf[512], v[256] = { 0U };
+	struct zmesh_cmdu_writer w;
+	size_t len = 0U, p;
+	uint8_t i;
+
+	zmesh_cmdu_init(&w, buf, sizeof(buf), ZMESH_CMDU_TOPO_RESPONSE, 7U, ZMESH_1905_FLAG_LAST_FRAG);
+	mk_mac(v, K_NODE, n);
+	(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_DEVICE_INFO, v, 7U);
+	v[0] = 1U;
+	mk_mac(v + 1, 0x04U, n);
+	v[7] = nbss;
+	for (i = 0U, p = 8U; i < nbss; ++i, p += 9U) {
+		mk_mac(v + p, K_BSS, bss[i]);
+		v[p + 6U] = 2U;
+		memcpy(v + p + 7U, "ab", 2U);
+	}
+	(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_AP_OPER_BSS, v, (uint16_t)p);
+	if (sta) {
+		memset(v, 0, sizeof(v));
+		v[0] = 1U;
+		mk_mac(v + 1, K_BSS, on);
+		v[8] = 1U;
+		mk_mac(v + 9, K_STA, sta);
+		(void)zmesh_cmdu_put_tlv(&w, ZMESH_TLV_ASSOC_CLIENTS, v, 17U);
+	}
+	assert(zmesh_cmdu_finish(&w, &len) == ZMESH_OK);
+	feed(st, n, buf, len);
+}
+
+/* From the frames of a node: all its APs, and a client on one that it did not list */
+static void test_frames(const char *proto)
+{
+	const uint8_t aps[3] = { 0x10U, 0x11U, 0x12U };
+	struct zmeshd_state *st = new_state();
+	uint8_t buf[128], al[6], sta[6], bss[6];
+	uint64_t t = zmesh_mono_ms();
+	size_t len = 0U, i = add_node(st, 1U, proto);
+
+	st->nodes[i].radio_count = 0U;
+	set_acl(st, ZMESH_HOST_ACL_DENY, 1U);
+	block_tick(st, t);
+	assert(g_reqs == 0U && !can_block(st, i));
+	topo(st, 1U, aps, 2U, 0U, 0U);
+	assert(st->node_count == 1U && can_block(st, i));
+	block_tick(st, t);
+	assert(g_reqs == 2U && is_req(&g_req[0], 1U, 0x10U, 1U, true) &&
+	       is_req(&g_req[1], 1U, 0x11U, 1U, true));
+	ack(st, 1U, g_req[1].mid);
+	topo(st, 1U, aps, 2U, 0U, 0U);
+	block_tick(st, t);
+	assert(g_reqs == 2U);
+	topo(st, 1U, aps, 3U, 0U, 0U);
+	block_tick(st, t);
+	assert(g_reqs == 5U && is_req(&g_req[4], 1U, 0x12U, 1U, true));
+	ack(st, 1U, g_req[4].mid);
+
+	/* In the list of associated clients */
+	topo(st, 1U, aps, 3U, 1U, 0x1BU);
+	assert(st->node_client_cnt[i] == 1U);
+	block_tick(st, t);
+	assert(g_reqs == 6U && is_req(&g_req[5], 1U, 0x1BU, 1U, true));
+
+	/* It comes back on another one */
+	mk_mac(al, K_NODE, 1U);
+	mk_mac(sta, K_STA, 1U);
+	mk_mac(bss, K_BSS, 0x1CU);
+	assert(zmesh_1905_build_topo_notif_assoc(buf, sizeof(buf), &len, 9U, al, sta, bss,
+						 true) == ZMESH_OK);
+	feed(st, 1U, buf, len);
+	block_tick(st, t + ZMESH_BLOCK_AGAIN_MS + 1U);
+	assert(g_reqs == 7U && is_req(&g_req[6], 1U, 0x1CU, 1U, true));
+	state_done(st);
+}
+
 int main(void)
 {
+	test_frames("easymesh");
+	test_frames("zte_oem");
 	test_list();
 	test_silent();
 	test_seen();

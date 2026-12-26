@@ -73,6 +73,7 @@ extern bool zmesh_1905_parse_sta_link_metrics(const uint8_t *val, size_t len,
 #define ZMESH_BLOCK_WAIT_MS          5000U /* for the 1905 Ack */
 #define ZMESH_BLOCK_AGAIN_MS         10000U /* while the client is still there */
 #define ZMESH_BLOCK_TRIES            3U
+#define ZMESH_NODE_BSS               16U
 
 typedef enum {
 	ZMESH_11R_OFF  = 0,
@@ -163,6 +164,8 @@ struct zmesh_node_ext {
 	uint8_t  block_miss;   /* MAC lists in a row without an Ack */
 	uint16_t block_mid;    /* its last request */
 	uint64_t block_next_ms;
+	uint8_t  bss_cnt;      /* every AP of the node, a radio only has its main one */
+	uint8_t  bss[ZMESH_NODE_BSS][6];
 };
 
 static volatile sig_atomic_t g_stop = 0;
@@ -4325,6 +4328,50 @@ static void block_acked(struct zmeshd_state *st, const uint8_t src_mac[6], uint1
 	x->block_next_ms = zmesh_mono_ms() + ZMESH_BLOCK_REFRESH_MS;
 }
 
+static bool mac_list_add(uint8_t (*list)[6], uint8_t *cnt, uint8_t max, const uint8_t mac[6])
+{
+	uint8_t i;
+
+	for (i = 0U; i < *cnt; ++i) {
+		if (memcmp(list[i], mac, 6U) == 0)
+			return false;
+	}
+	if (*cnt >= max || !zmesh_is_verified_unicast_bssid(mac))
+		return false;
+	memcpy(list[(*cnt)++], mac, 6U);
+	return true;
+}
+
+/* The APs of node @idx, from the AP Operational BSS of a Topology Response */
+static void rx_node_bss(struct zmeshd_state *st, size_t idx, const struct zmesh_tlv_index *tlvs)
+{
+	const struct zmesh_tlv_span *t = zmesh_tlv_find(tlvs, ZMESH_TLV_AP_OPER_BSS);
+	struct zmesh_node_ext *x = &st->node_ext[idx];
+	uint8_t old[ZMESH_NODE_BSS][6];
+	uint8_t old_cnt = x->bss_cnt, r, b, nbss;
+	size_t pos = 1U;
+
+	if (!t || t->len < 1U)
+		return;
+	memcpy(old, x->bss, sizeof(old));
+	x->bss_cnt = 0U;
+	for (r = 0U; r < t->val[0] && pos + 7U <= t->len; ++r) {
+		nbss = t->val[pos + 6U];
+		pos += 7U;
+		for (b = 0U; b < nbss && pos + 7U <= t->len; ++b) {
+			(void)mac_list_add(x->bss, &x->bss_cnt, ZMESH_NODE_BSS, t->val + pos);
+			pos += 7U + t->val[pos + 6U];
+		}
+	}
+	for (b = 0U; b < x->bss_cnt; ++b) {
+		if (mac_list_add(old, &old_cnt, ZMESH_NODE_BSS, x->bss[b])) {
+			/* A new AP has no MAC list yet */
+			x->block_wait = false;
+			x->block_next_ms = 0ULL;
+		}
+	}
+}
+
 /* Nothing measured on a node that is away counts any longer */
 static void node_went_offline(struct zmeshd_state *st, size_t idx)
 {
@@ -5333,6 +5380,8 @@ static zmesh_err_t process_rx_cmdu(struct zmeshd_state *st,
 		int idx = upsert_node_idx(st, &st->rx_ev.node, &is_new);
 		if (idx >= 0 && ethertype == ZMESH_ETH_P_1905) {
 			rx_node_ext(st, (size_t)idx, hdr.msg_type, &st->rx_tlvs, &st->rx_ev.node);
+			if (hdr.msg_type == ZMESH_CMDU_TOPO_RESPONSE)
+				rx_node_bss(st, (size_t)idx, &st->rx_tlvs);
 			parse_assoc_clients_tlv(st, idx, &st->rx_tlvs, hdr.msg_type);
 			if (hdr.msg_type == ZMESH_CMDU_ASSOC_STA_METRICS_R ||
 			    hdr.msg_type == ZMESH_CMDU_AP_METRICS_RESP)
@@ -6076,28 +6125,57 @@ static bool send_assoc_ctrl_all(struct zmeshd_state *st, size_t idx,
 				const uint8_t (*macs)[6], size_t n, bool block)
 {
 	const struct zmesh_node_ir *nd = &st->nodes[idx];
+	const struct zmesh_node_ext *x = &st->node_ext[idx];
+	uint8_t ap[2U * ZMESH_NODE_BSS][6];
+	uint8_t cnt = 0U, i;
 	bool any = false;
-	uint8_t r, c, k;
 
-	for (r = 0U; r < nd->radio_count && r < ZMESH_MAX_RADIOS; ++r) {
-		if (nd->radios[r].bssid_verified &&
-		    zmesh_is_verified_unicast_bssid(nd->radios[r].bssid) &&
-		    send_assoc_ctrl(st, idx, nd->radios[r].bssid, macs, n, block))
-			any = true;
+	for (i = 0U; i < nd->radio_count && i < ZMESH_MAX_RADIOS; ++i) {
+		if (nd->radios[i].bssid_verified)
+			(void)mac_list_add(ap, &cnt, sizeof(ap) / 6U, nd->radios[i].bssid);
 	}
-	for (c = 0U; c < st->node_client_cnt[idx]; ++c) {
-		const uint8_t *b = st->node_clients[idx][c].info.bssid;
-
-		if (!zmesh_is_verified_unicast_bssid(b) || node_matches_radio_bssid(nd, b))
-			continue;
-		for (k = 0U; k < c; ++k) {
-			if (memcmp(st->node_clients[idx][k].info.bssid, b, 6U) == 0)
-				break;
-		}
-		if (k == c && send_assoc_ctrl(st, idx, b, macs, n, block))
+	for (i = 0U; i < x->bss_cnt; ++i)
+		(void)mac_list_add(ap, &cnt, sizeof(ap) / 6U, x->bss[i]);
+	for (i = 0U; i < st->node_client_cnt[idx]; ++i) {
+		if (strcmp(st->node_clients[idx][i].info.conn_type, "wifi") == 0)
+			(void)mac_list_add(ap, &cnt, sizeof(ap) / 6U,
+					   st->node_clients[idx][i].info.bssid);
+	}
+	for (i = 0U; i < cnt; ++i) {
+		if (send_assoc_ctrl(st, idx, ap[i], macs, n, block))
 			any = true;
 	}
 	return any;
+}
+
+/*
+ * A client is blocked or let in again on node @idx, which is told at once.
+ * Returns the error, "" for none; "unsupported" to a block that will not last.
+ */
+static const char *node_block_client(struct zmeshd_state *st, size_t idx, const char *req,
+				     bool block, bool *queued)
+{
+	const bool is_ext = strcmp(st->nodes[idx].proto_id, "zmesh_ext") == 0;
+	uint8_t sta[1][6] = { { 0U } };
+	char mac[32];
+	bool sent;
+
+	if (!json_get_str(req, "sta_mac", mac, sizeof(mac)) || !zmesh_parse_mac(mac, sta[0]))
+		return "invalid argument";
+	if (!block)
+		acl_drop(st, sta[0]);
+	/* Our agents only disconnect it, they get the whole list with the next M2 */
+	sent = st->nodes[idx].online && (block || !is_ext) &&
+	       send_assoc_ctrl_all(st, idx, (const uint8_t (*)[6])sta, 1U, block);
+	if (is_ext) {
+		*queued = (st->node_ext[idx].caps & ZMESH_EXT_CAP_ACL) != 0U;
+		return *queued ? "" : "unsupported";
+	}
+	if (!st->nodes[idx].online)
+		return "node offline";
+	if (!sent)
+		return "io error";
+	return (block && !node_blocks_clients(st, idx)) ? "unsupported" : "";
 }
 
 /*
@@ -7058,34 +7136,12 @@ static void rpc_handle_node_action(struct zmeshd_state *st, const char *req,
 							err_str = "unsupported";
 							break;
 						}
-					} else if (is_ext && (kind == ZMESH_ACT_BLOCK ||
-							      kind == ZMESH_ACT_UNBLOCK) &&
-						   (st->node_ext[i].caps & ZMESH_EXT_CAP_ACL) != 0U) {
-						/* It gets the whole list with its next M2 */
-						ok = queued = true;
-						break;
 #ifndef ZMESH_NO_WSC
 					} else if ((kind == ZMESH_ACT_BLOCK ||
 						    kind == ZMESH_ACT_UNBLOCK) &&
-						   node_block_by_1905(st, i)) {
-						uint8_t sta[1][6] = { { 0U } };
-
-						/*
-						 * At once; block_tick() repeats what is on the list.
-						 * "unsupported": sent, but it will not last.
-						 */
-						if (!online)
-							err_str = "node offline";
-						else if (!json_get_str(req, "sta_mac", sbuf, sizeof(sbuf)) ||
-							 !zmesh_parse_mac(sbuf, sta[0]))
-							err_str = "invalid argument";
-						else if (!send_assoc_ctrl_all(st, i, (const uint8_t (*)[6])sta,
-									      1U, kind == ZMESH_ACT_BLOCK))
-							err_str = "io error";
-						else if (kind == ZMESH_ACT_BLOCK && !node_blocks_clients(st, i))
-							err_str = "unsupported";
-						if (kind == ZMESH_ACT_UNBLOCK)
-							acl_drop(st, sta[0]);
+						   (is_ext || node_block_by_1905(st, i))) {
+						err_str = node_block_client(st, i, req, kind == ZMESH_ACT_BLOCK,
+									    &queued);
 						ok = err_str[0] == '\0';
 						break;
 #endif
