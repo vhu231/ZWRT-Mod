@@ -1842,10 +1842,10 @@ static void omci_audit_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 
 	/* 4 and 5: unknown ME, unknown instance. Some slaves answer a Get they
 	 * cannot serve with result 0 and zeros, so the value counts; without the
-	 * attribute the answer says nothing.
+	 * attribute, or with others in front of it, the answer says nothing.
 	 */
 	if (a[0] == 4U || a[0] == 5U ||
-	    (a[0] == 0U && (get16(&a[1]) & omci_audit_obj[step - 1U].mask) &&
+	    (a[0] == 0U && get16(&a[1]) == omci_audit_obj[step - 1U].mask &&
 	     get16(&a[3]) != onu->data_gem)) {
 		/* One that counted has lost it now and gets all tries again. Not
 		 * every few seconds, though: then the new service model does not
@@ -1876,7 +1876,7 @@ static void omci_audit_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 	onu->audit_pm = false;
 	for (unsigned int i = 0; i < step; i++)
 		there &= onu->audit_c[i][0] == 0U &&
-			 (get16(&onu->audit_c[i][1]) & omci_audit_obj[i].mask);
+			 get16(&onu->audit_c[i][1]) == omci_audit_obj[i].mask;
 	if (there) {
 		onu->prov_tries = 0U;
 		onu->audit_runs = 0U;

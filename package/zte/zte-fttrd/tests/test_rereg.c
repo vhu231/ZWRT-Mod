@@ -81,6 +81,7 @@ static struct slave {
 	uint8_t gem_res;	/* result of a Get on its GEM port, instead of the right one */
 	bool no_attr;		/* result 0 without attributes for its GEM and bridge ports */
 	bool echo;		/* result 0, the mask and zeros for its bridge ports */
+	bool all_attr;		/* bridge ports with all attributes, asked for or not */
 	unsigned int resets;	/* MIB resets */
 	unsigned int regs;
 	int64_t said_us;	/* last PLOAMu */
@@ -558,6 +559,8 @@ static void sim_objects(struct slave *s, struct zx201_omci_frame *f, const uint8
 			return;
 		if (!pm)
 			put16(&f->content[3], o->val);
+		if (me == 47U && s->all_attr)
+			memcpy(&f->content[1], (const uint8_t[]){ 0xf0, 0, 0, 1, 1, 5, 1, 0 }, 8);
 		for (unsigned int i = 0; act == 28U && i < 24U; i++)
 			f->content[3U + i] = (uint8_t)(i + 1U);
 	}
@@ -1852,6 +1855,10 @@ static void test_audit(void)
 		run(600, false);
 		assert(s->resets == 4U && !logged(do_wait, "MIB"));
 		s->no_attr = false;
+		s->all_attr = true;
+		run(60, false);
+		assert(s->resets == 4U);
+		s->all_attr = false;
 
 		/* No answer at all neither */
 		s->mute_me = 268;
@@ -1969,6 +1976,46 @@ static void test_omci_get(void)
 	assert(diag_wait(5) && diag_rc == -ETIMEDOUT && !a->answered && tcount(false, 9, 45) == 2U);
 	sl[0].mute_me = 0;
 
+	/* Asked without a pause: the telemetry goes on, a lost MIB is found */
+	n = sl[0].resets;
+	o->poll_due = false;
+	run(4, false);
+	lose_mib(&sl[0]);
+	for (unsigned int i = 0; i < 800U && sl[0].resets == n; i++) {
+		if (!ctx.diag.busy)
+			(void)omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000);
+		sim_usleep(10000);
+		omci_olt_handle_rx(&ctx);
+		if (i % 25U == 0)
+			(void)omci_olt_provision_tick(&ctx);
+		if (i % 200U == 0)
+			(void)zx201_olt_poll_ploam_and_ranging(&ctx);
+	}
+	assert(sl[0].resets == n + 1U && !ctx.diag.busy);
+	run(20, false);
+
+	/* Not the answer: another instance, another action, an old transaction */
+	assert(o->state == ONU_STATE_OMCI_SYNCED && !rxn);
+	o->poll_due = false;
+	run(1, false);
+	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000) && rxn == 1U);
+	for (int i = 0; i < 3; i++) {
+		struct zx201_omci_frame *f = &rxq[0], good = rxq[0];
+
+		if (i == 0)
+			f->me_inst_be ^= htons(1);
+		else if (i == 1)
+			f->msg_type ^= 1U;
+		else
+			f->tc_id_be ^= htons(1);
+		omci_olt_handle_rx(&ctx);
+		assert(ctx.diag.busy && !a->answered && !rxn);
+		rxq[rxn++] = good;
+	}
+	omci_olt_handle_rx(&ctx);
+	assert(!ctx.diag.busy && a->answered);
+	n = sl[0].resets;
+
 	/* A new provisioning run does not wait, and nothing is asked during it */
 	assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000) && ctx.diag.busy);
 	diag_n = 0;
@@ -1987,6 +2034,26 @@ static void test_omci_get(void)
 	assert(diag_n == 1U && diag_rc == -EAGAIN && !ctx.diag.busy);
 	tslave = -1;
 	assert(sl[0].resets == n + 1U);
+
+	/* The fibre goes dark, or FTTR is switched off by a reload */
+	for (int k = 0; k < 2; k++) {
+		model_up(false, FTTR_DBA_STATIC, false, true, true);
+		run(1, false);
+		o->poll_due = false;
+		sl[0].mute_me = 45;
+		assert(!omci_olt_diag_pm(&ctx, 0, 1) && diag_wait(5) && o->pm_have == 3U);
+		diag_n = 0;
+		assert(!omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000));
+		if (k)
+			o->online = false;
+		else
+			zx201_onu_silent(&ctx, o);
+		(void)omci_olt_provision_tick(&ctx);
+		assert(diag_n == 1U && diag_rc == -EAGAIN && !ctx.diag.busy);
+		assert(omci_olt_diag_get(&ctx, 0, 0x49, 45, 1, 0x8000) == -ENOENT);
+		if (!k)
+			assert(!o->pm_have && o->pm_gone);
+	}
 	printf("omci_get: passed\n");
 }
 
@@ -2083,6 +2150,8 @@ static void test_omci_pm(void)
 	assert(!omci_olt_pm_decode(341, (const uint8_t[32]){ 5, 0x3c, 0 }, v));
 	assert(!omci_olt_pm_decode(268, (const uint8_t[32]){ 0, 0x3c, 0 }, v));
 	assert(omci_olt_pm_decode(341, (const uint8_t[32]){ 0, 0xfc, 0 }, v) == 7U);
+	assert(omci_olt_pm_decode(341, (const uint8_t[32]){ 0, 0xff, 0xff }, v) == 7U);
+	assert(omci_olt_pm_decode(296, (const uint8_t[32]){ 0, 0xff, 0xff }, v) == 15U);
 	printf("omci_pm: passed\n");
 }
 
