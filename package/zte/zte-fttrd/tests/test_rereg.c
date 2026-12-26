@@ -1867,7 +1867,25 @@ static void test_audit(void)
 		}
 		assert(s->resets > 4U && s->resets <= 4U + 7U * FTTR_OMCI_MAX_TRIES);
 		assert(ctx.onus[0].audit_logged & OMCI_AUDIT_GIVEN_UP);
+		s->echo = false;
 	}
+
+	/* Hard to provision at first: a lost MIB still gets all tries, at once */
+	model_up(false, FTTR_DBA_STATIC, false, true, true);
+	run(10, false);
+	ctx.onus[0].prov_tries = FTTR_OMCI_MAX_TRIES;
+	lose_mib(s);
+	run(6, false);
+	assert(s->resets == 2U && ctx.onus[0].prov_tries == 1U);
+	/* Lost again and again: five runs, then one more after ten minutes */
+	for (int i = 0; i < 8; i++) {
+		run(30, false);
+		lose_mib(s);
+	}
+	run(30, false);
+	assert(s->resets == 1U + FTTR_AUDIT_MAX_RUNS);
+	run(FTTR_AUDIT_FRESH_SEC, false);
+	assert(s->resets == 2U + FTTR_AUDIT_MAX_RUNS && ctx.onus[0].state == ONU_STATE_OMCI_SYNCED);
 
 	/* The bridge port was refused when it was provisioned: not asked for */
 	model_up(false, FTTR_DBA_STATIC, false, true, true);

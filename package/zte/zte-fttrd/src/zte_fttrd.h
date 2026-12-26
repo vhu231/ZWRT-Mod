@@ -206,7 +206,11 @@
 #define FTTR_RELOCK_MS		300U
 #define FTTR_ACK_MS		1000LL	/* Acknowledge of Assign_Alloc-ID, looked for at every poll */
 #define FTTR_ACK_RESENDS	2U	/* with omci_model 'stock' only */
-#define FTTR_AUDIT_FRESH_SEC	600LL	/* a MIB lost so soon after provisioning counts as a failed try */
+/* A slave that is found without its MIB so soon after every one of this many
+ * runs is left alone for that time
+ */
+#define FTTR_AUDIT_MAX_RUNS	5U
+#define FTTR_AUDIT_FRESH_SEC	600LL
 #define FTTR_SYNC_LOG_SEC	60LL	/* a slave's MIB data sync changes are logged this far apart */
 /*
  * A slave in O5 that hardly gets through: its OMCI runs time out, and requests
@@ -624,6 +628,7 @@ struct fttr_onu {
 	uint8_t audit_step;	/* 1: ME 268, 2: ME 47, 0: no answer awaited */
 	bool audit_bp;		/* it took the bridge port of the data GEM */
 	uint8_t audit_lost;	/* unanswered in a row */
+	uint8_t audit_runs;	/* provisioned again in a row */
 	uint8_t audit_logged;	/* outcomes in the log, OMCI_AUDIT_* */
 	uint16_t audit_tid;
 	int64_t audit_ms;

@@ -1842,18 +1842,23 @@ static void omci_audit_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 	if (a[0] == 4U || a[0] == 5U ||
 	    (a[0] == 0U && (get16(&a[1]) & omci_audit_obj[step - 1U].mask) &&
 	     get16(&a[3]) != onu->data_gem)) {
-		/* One that counted has lost it now. Not every few seconds, though:
-		 * then the new service model does not hold either.
+		/* One that counted has lost it now and gets all tries again. Not
+		 * every few seconds, though: then the new service model does not
+		 * hold either.
 		 */
-		if (onu->mib_counts && fttr_mono_sec() - onu->provision_mono >= FTTR_AUDIT_FRESH_SEC)
+		if (fttr_mono_sec() - onu->provision_mono >= FTTR_AUDIT_FRESH_SEC)
+			onu->audit_runs = 0U;
+		if (onu->mib_counts && onu->audit_runs < FTTR_AUDIT_MAX_RUNS)
 			onu->prov_tries = 0U;
-		if (onu->prov_tries >= FTTR_OMCI_MAX_TRIES) {
+		if (onu->audit_runs >= FTTR_AUDIT_MAX_RUNS ||
+		    onu->prov_tries >= FTTR_OMCI_MAX_TRIES) {
 			omci_audit_log(onu, OMCI_AUDIT_GIVEN_UP, step, "service gone again and again, left alone");
 			return;
 		}
 		fprintf(stderr, "zte-fttrd: onu=%u SN=%s lost its MIB (ME %u result %u mask 0x%04x value 0x%04x, not 0x%04x), provisioning again\n",
 			onu->onu_id, onu->sn, omci_audit_obj[step - 1U].me, a[0], get16(&a[1]),
 			get16(&a[3]), onu->data_gem);
+		onu->audit_runs++;
 		onu->state = ONU_STATE_O5_OPERATION;
 		(void)omci_olt_provision_onu(ctx, onu);
 		return;
@@ -1866,8 +1871,10 @@ static void omci_audit_reply(struct fttr_ctx *ctx, struct fttr_onu *onu,
 	for (unsigned int i = 0; i < step; i++)
 		there &= onu->audit_c[i][0] == 0U &&
 			 (get16(&onu->audit_c[i][1]) & omci_audit_obj[i].mask);
-	if (there)
+	if (there) {
 		onu->prov_tries = 0U;
+		onu->audit_runs = 0U;
+	}
 	omci_audit_log(onu, there ? OMCI_AUDIT_THERE : OMCI_AUDIT_UNCLEAR, step,
 		       there ? "service still there, left alone" :
 			       "no usable answer about its service, left alone");
@@ -2128,6 +2135,7 @@ void omci_olt_onu_forget(struct fttr_ctx *ctx, struct fttr_onu *onu)
 	onu->omci_zwrt_last_caps = 0U;
 	memset(onu->omci_zwrt_last_mac, 0, sizeof(onu->omci_zwrt_last_mac));
 	onu->audit_lost = 0U;
+	onu->audit_runs = 0U;
 	onu->audit_logged = 0U;
 }
 
