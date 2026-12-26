@@ -190,7 +190,7 @@ struct zmesh_mod_host_api {
 	/*
 	 * v3: daemon state for modules that keep their own config and state
 	 * files (RoomPON). run_dir: zmeshd runtime directory
-	 * (mode 0700). conf_gen: bumped on every config reload (SIGHUP), so a
+	 * (mode 0755, keep secrets in 0600 files). conf_gen: bumped on every config reload (SIGHUP), so a
 	 * module rereads its own file only when it may have changed.
 	 * mgmt_only: Mesh is off and zmeshd runs only for module management
 	 * (no 1905 L2, no Wi-Fi). fttr_master: this unit is an FTTR master.

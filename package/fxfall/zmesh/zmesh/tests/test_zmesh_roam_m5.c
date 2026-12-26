@@ -661,11 +661,127 @@ static void test_m5_r8_ft_repush_after_rejoin(void)
 	printf("[PASS] M5-R8: FT_CONFIG sent again after WSC re-run, offline return and slot reuse\n");
 }
 
+/* Policy frames of the stock ZTE controller to dst; last 802.11r switch value */
+static size_t m5_zte_ft_to(const uint8_t dst[6], int *last)
+{
+	static const uint8_t head[6] = { 0x00, 0x19, 0xC6, 0x02, 0x00, 0x07 };
+	size_t i, n = 0U;
+
+	for (i = 0U; i < g_pkt_cnt; ++i) {
+		struct zmesh_cmdu_hdr hdr;
+		struct zmesh_tlv_index tlvs;
+		const struct zmesh_tlv_span *v;
+
+		if (memcmp(g_pkts[i].dst, dst, 6U) != 0 ||
+		    zmesh_cmdu_parse(g_pkts[i].buf, g_pkts[i].len, &hdr, &tlvs) != ZMESH_OK ||
+		    hdr.msg_type != ZMESH_CMDU_MAP_POLICY_CFG_REQ)
+			continue;
+		v = zmesh_tlv_find(&tlvs, ZMESH_TLV_VENDOR_SPECIFIC);
+		if (!v || v->len < 6U || memcmp(v->val, head, 6U) != 0)
+			continue;
+		/* 4C 0001 <on> 4D 0001 01, as the stock controller builds them */
+		assert(v->len == 14U);
+		assert(v->val[6] == 0x4C && v->val[7] == 0 && v->val[8] == 1);
+		assert(v->val[10] == 0x4D && v->val[11] == 0 && v->val[12] == 1 &&
+		       v->val[13] == 1);
+		n++;
+		*last = v->val[9];
+	}
+	return n;
+}
+
+static size_t m5_zte_run(struct zmeshd_state *st, const uint8_t dst[6], uint64_t now, int *last)
+{
+	g_pkt_cnt = 0U;
+	*last = -1;
+	zmeshd_reconcile_ft_state(st, now);
+	return m5_zte_ft_to(dst, last);
+}
+
+/*
+ * R9: 802.11r on stock ZTE slaves: only with roam_11r = 1 and WPA2-PSK on every
+ * band, in their mobility domain, sent again now and then, off with SAE.
+ */
+static void test_m5_zte_stock_ft(void)
+{
+	static const uint8_t z_al[6] = { 0x02, 0x5a, 0x4d, 0x00, 0x09, 0x01 };
+	static const char cs[] = "/tmp/zmesh-m5-r9-cluster-state.json";
+	struct zmeshd_state *st = zmeshd_state_alloc();
+	struct zmesh_node_ir *nd;
+	uint64_t t0;
+	int on;
+
+	assert(st != NULL);
+	zmeshd_ir_register_builtins(&st->ir);
+	st->net.l2_active = true;
+	(void)snprintf(st->cluster_state_path, sizeof(st->cluster_state_path), "%s", cs);
+	(void)unlink(cs);
+	(void)snprintf(st->intent.ssid, sizeof(st->intent.ssid), "ZMesh-R9");
+	(void)snprintf(st->intent.passphrase, sizeof(st->intent.passphrase), "R9#Stock2026");
+	st->intent.akm_mask = ZMESH_AKM_PSK2;
+	st->roam_cfg.mobility_domain = 0x5A4DU;
+	t0 = st->boot_ms;
+	nd = host_find_or_add_node(st, z_al, "zte_oem");
+	assert(nd != NULL);
+
+	/* 1. auto and off: nothing for a slave that never got it */
+	st->roam_cfg.roam_11r_mode = ZMESH_11R_AUTO;
+	assert(m5_zte_run(st, z_al, t0 + 100ULL, &on) == 0U);
+	assert(!st->effective_11r && st->intent.mdid == 0x5A4DU);
+	st->roam_cfg.roam_11r_mode = ZMESH_11R_OFF;
+	assert(m5_zte_run(st, z_al, t0 + 200ULL, &on) == 0U);
+
+	/* 2. on with SAE in any band: not on the slave either */
+	st->roam_cfg.roam_11r_mode = ZMESH_11R_ON;
+	st->intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	assert(m5_zte_run(st, z_al, t0 + 300ULL, &on) == 0U);
+	assert(st->effective_11r && !node_has_11r(st, nd) && st->intent.mdid == 0x5A4DU);
+	assert(strcmp(st->ft_block_reason, "forced_on_zte_no_sae") == 0);
+
+	/* 3. on with WPA2-PSK: switched on once, all APs in the slave's domain */
+	st->intent.akm_mask = ZMESH_AKM_PSK2;
+	assert(m5_zte_run(st, z_al, t0 + 400ULL, &on) == 1U && on == 1);
+	assert(node_has_11r(st, nd) && st->intent.mdid == 0x5254U);
+	assert(strcmp(st->ft_block_reason, "forced_on_zte") == 0);
+	(void)m5_zte_run(st, z_al, t0 + 500ULL, &on);
+	assert(m5_zte_run(st, z_al, t0 + 600ULL, &on) == 0U);
+
+	/* 4. again after the resend time, and after a new M2 */
+	assert(m5_zte_run(st, z_al, t0 + 40000ULL, &on) == 1U && on == 1);
+	assert(m5_zte_run(st, z_al, t0 + 41000ULL, &on) == 0U);
+	ft_push_forget(st, (size_t)find_node_idx(st, z_al));
+	assert(m5_zte_run(st, z_al, t0 + 42000ULL, &on) == 1U && on == 1);
+
+	/* 5. a restart of zmeshd knows it, before any node is seen */
+	{
+		struct zmeshd_state *sb = zmeshd_state_alloc();
+
+		assert(sb != NULL);
+		(void)snprintf(sb->cluster_state_path, sizeof(sb->cluster_state_path), "%s", cs);
+		zmeshd_load_cluster_ft_state(sb);
+		assert(sb->zte_ft_used);
+		sb->roam_cfg.roam_11r_mode = ZMESH_11R_ON;
+		assert(zmeshd_ft_mdid(sb) == 0x5254U);
+		zmeshd_state_free(sb);
+	}
+
+	/* 6. SAE again: switched off once, then left alone */
+	st->intent.akm_mask = ZMESH_AKM_PSK2_SAE;
+	assert(m5_zte_run(st, z_al, t0 + 43000ULL, &on) == 1U && on == 0);
+	assert(!node_has_11r(st, nd));
+	assert(m5_zte_run(st, z_al, t0 + 90000ULL, &on) == 0U);
+
+	(void)unlink(cs);
+	zmeshd_state_free(st);
+	printf("[PASS] M5-R9: 802.11r on stock ZTE slaves with WPA2-PSK only\n");
+}
+
 int main(void)
 {
 	char ucode_bin[256] = "";
 
 	test_m5_r8_ft_repush_after_rejoin();
+	test_m5_zte_stock_ft();
 	assert(find_host_ucode(ucode_bin, sizeof(ucode_bin)));
 	test_m5_r1_zero_wire_key_and_vectors(ucode_bin);
 	test_m5_r2_and_r4_ucode_ft_sae_and_luci(ucode_bin);

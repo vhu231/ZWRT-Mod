@@ -31,6 +31,10 @@ return view.extend({
 			return _('Auto-avoided: closed-source mtwifi lacks FT-SAE key-holder sync');
 		if (r === 'encryption_open')
 			return _('Open Wi-Fi requires no 802.11r FT key exchange');
+		if (r === 'forced_on_zte')
+			return _('On, stock ZTE nodes included');
+		if (r === 'forced_on_zte_no_sae')
+			return _('On, but not on stock ZTE nodes: they only work with WPA2 encryption');
 		if (r.indexOf('forced_on_with_hetero:') === 0)
 			return _('Forced ON while heterogeneous node present') + ' (' + r.slice(22) + ')';
 		if (r.indexOf('hetero_proto:') === 0)

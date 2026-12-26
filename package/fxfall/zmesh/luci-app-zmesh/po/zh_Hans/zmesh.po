@@ -1819,6 +1819,15 @@ msgstr "检测到异构节点但已强制开启 802.11r"
 msgid "Auto-avoided for heterogeneous node"
 msgstr "检测到异构节点已自动避让 802.11r"
 
+msgid "On, stock ZTE nodes included"
+msgstr "已开启，原厂 ZTE 节点也已开启"
+
+msgid "On, but not on stock ZTE nodes: they only work with WPA2 encryption"
+msgstr "已开启，但原厂 ZTE 节点未开启：它们只有在 WPA2 加密下才能用快速漫游"
+
+msgid "Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615)."
+msgstr "例外：所有 Wi-Fi 都用 WPA2 加密时，原厂 ZTE 节点也能参与快速漫游（已在 G1615 上测试）。"
+
 msgid "802.11r FT Active"
 msgstr "802.11r 极速漫游"
 

@@ -271,7 +271,8 @@ generate_json_config() {
 	fi
 
 	mkdir -p "$RUN_DIR"
-	chmod 700 "$RUN_DIR" 2>/dev/null || true
+	# hostapd (user network) answers on sockets in it; the files are 0600
+	chmod 755 "$RUN_DIR" 2>/dev/null || true
 	(
 		umask 077
 		cat > "${CONF_JSON}.tmp.$$" <<EOF
@@ -365,7 +366,7 @@ generate_roompon_conf() {
 	local o v i sep sep2
 
 	mkdir -p "$RUN_DIR"
-	chmod 700 "$RUN_DIR" 2>/dev/null || true
+	chmod 755 "$RUN_DIR" 2>/dev/null || true
 	if ! roompon_wanted; then
 		rm -f "$ROOMPON_CONF"
 		return 0
@@ -419,7 +420,7 @@ zmesh_mode() {
 
 generate_mgmt_json_config() {
 	mkdir -p "$RUN_DIR"
-	chmod 700 "$RUN_DIR" 2>/dev/null || true
+	chmod 755 "$RUN_DIR" 2>/dev/null || true
 	(
 		umask 077
 		printf '{\n  "mgmt_only": true,\n  "fttr_master": %s\n}\n' "$(fttr_master)" \

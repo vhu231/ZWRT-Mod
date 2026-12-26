@@ -43,7 +43,8 @@ return view.extend({
 			'class': 'zmesh-banner zmesh-banner-warn',
 			'style': (cur11rMode === '1' && hasHeteroNodes) ? 'margin-bottom:10px;' : 'display:none;margin-bottom:10px;'
 		}, [
-			E('span', {}, _('Heterogeneous OEM nodes detected in topology: forcing 802.11r ON without shared R0KH/R1KH keys may cause iOS/Android FT roaming authentication failures. “Smart Homogeneous Auto” is strongly recommended.'))
+			E('span', {}, _('Heterogeneous OEM nodes detected in topology: forcing 802.11r ON without shared R0KH/R1KH keys may cause iOS/Android FT roaming authentication failures. “Smart Homogeneous Auto” is strongly recommended.') + ' ' +
+				_('Exception: stock ZTE nodes take part when every Wi-Fi network uses WPA2 (tested with G1615).'))
 		]);
 		var r11Sel = E('select', {
 			'class': 'zmesh-select',

@@ -61,6 +61,18 @@ static uint16_t g_zte_mid = 200U;
 #define ZTE_ACD_T_BAND_NUM   0x1CU
 #define ZTE_ACD_T_BSS_NUM    0x1DU
 
+/*
+ * Vendor part of the Multi-AP Policy Config Request, stock controller
+ * (map_controller/source/multi_ap_wfa_controller_tlv.c): OUI | 0x02 | 0x00 |
+ * 0x07 | sub-TLVs. 0x4C switches 802.11r on both bands. 0x4D is always 1 there
+ * and picks the traffic counters the agent reports: a policy without it would
+ * change them.
+ */
+#define ZTE_POLICY_VER       0x02U
+#define ZTE_POLICY_MSG       0x07U
+#define ZTE_POLICY_T_11R     0x4CU
+#define ZTE_POLICY_T_CNT     0x4DU
+
 /* Parsed query; every field validated against the stock client layout */
 struct zte_acd_query {
 	uint8_t  band;
@@ -559,16 +571,52 @@ static zmesh_err_t zte_oem_lower_roam(const struct zmesh_node_ir *target,
 					     g_zte_mid++, &safe_req);
 }
 
+static zmesh_err_t zte_oem_send_ft(const struct zmesh_mod_host_api *host,
+				   const struct zmesh_node_ir *target, bool on)
+{
+	uint8_t b[3U + 6U + 4U + 4U];
+	size_t e = 9U;
+
+	if (!host || !host->is_controller || !host->send_cmdu_frag)
+		return ZMESH_ERR_UNSUPPORTED;
+	b[0] = ZMESH_TLV_VENDOR_SPECIFIC;
+	memcpy(b + 3, ZTE_OUI, 3U);
+	b[6] = ZTE_POLICY_VER;
+	b[7] = 0x00U;
+	b[8] = ZTE_POLICY_MSG;
+	e += zte_put_sub_u8(b + e, ZTE_POLICY_T_11R, on ? 1U : 0U);
+	e += zte_put_sub_u8(b + e, ZTE_POLICY_T_CNT, 1U);
+	zte_wr_be16(b + 1, (uint16_t)(e - 3U));
+	return host->send_cmdu_frag(host->host_ctx, target->al_mac,
+				    ZMESH_CMDU_MAP_POLICY_CFG_REQ, g_zte_mid++,
+				    0U, b, e) == 0 ? ZMESH_OK : ZMESH_ERR_IO;
+}
+
+static zmesh_err_t zte_oem_exec_action(const struct zmesh_mod_host_api *host,
+				       struct zmesh_node_ir *target,
+				       const struct zmesh_action_ir *act)
+{
+	if (!target || !act)
+		return ZMESH_ERR_INVAL;
+	if (act->kind == ZMESH_ACT_SYNC_FT)
+		return zte_oem_send_ft(host, target, act->ft_enable);
+#ifdef ZMESH_ZTE_ROOMPON
+	return zte_roompon_exec_action(host, target, act);
+#else
+	return ZMESH_ERR_UNSUPPORTED;
+#endif
+}
+
 static const struct zmesh_proto_ops g_zte_oem_ops = {
 	.match_frame  = zte_oem_match,
 	.decode_to_ir = zte_oem_decode,
 	.lower_intent = zte_oem_lower_intent,
 	.lower_roam   = zte_oem_lower_roam,
 	.on_rx_cmdu   = zte_oem_on_rx_cmdu,
+	.exec_action  = zte_oem_exec_action,
 #ifdef ZMESH_ZTE_ROOMPON
 	/* stock ZTE FTTR slaves over RoomPON (src/modules/zte_roompon) */
 	.on_tick      = zte_roompon_tick,
-	.exec_action  = zte_roompon_exec_action,
 	.ipc_call     = zte_roompon_ipc,
 	.fill_pollfds = zte_roompon_fill_pollfds,
 	.on_pollfds   = zte_roompon_on_pollfds,
