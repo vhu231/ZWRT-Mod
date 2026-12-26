@@ -555,14 +555,17 @@ struct zx201_onu_stats {
 	uint32_t up_gem_bytes;
 	uint32_t down_gem_frames;
 	uint32_t down_payload_bytes;
-	/* ZX201_URX_MEM_TCONT_STAT as it reads, [0] OMCC, [1] data Alloc-ID.
-	 * Whether a read clears it is not known. With the hardware DBA these are
-	 * the values of the last poll, which is the only reader then.
+	/* ZX201_URX_MEM_TCONT_STAT of the OMCC as it reads. Its payload grows by
+	 * the up_gem_bytes of the OMCC. The words at a data Alloc-ID (0x100 and
+	 * up) do not count: they stand still while the slave sends user data. So
+	 * user data is up_gem_bytes less what the OMCC payload grew by.
+	 * With the hardware DBA these are the values of the last poll, which is
+	 * the only reader then.
 	 */
 	bool tcont_valid;
 	bool tcont_polled;
-	uint32_t tcont_payload[2];
-	uint32_t tcont_idle[2];
+	uint32_t omcc_payload;
+	uint32_t omcc_idle;
 };
 
 /* Assign_Alloc-ID of a slave: has it sent its Acknowledge? */

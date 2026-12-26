@@ -785,17 +785,16 @@ static void test_onu_stats(void)
 		assert(s.up_gem_ogsl == id + 1U && s.up_gem_ocg == 15U);
 		assert(s.down_gem_frames == 1000U + id && s.down_payload_bytes == 2000U + id);
 		assert(s.tcont_valid && !s.tcont_polled);
-		assert(s.tcont_payload[0] == 3000U + id * 10U && s.tcont_idle[0] == 3001U + id * 10U);
-		assert(s.tcont_payload[1] == 4000U + id * 10U && s.tcont_idle[1] == 4001U + id * 10U);
+		assert(s.omcc_payload == 3000U + id * 10U && s.omcc_idle == 3001U + id * 10U);
 		assert(!zx201_olt_onu_stats(&ctx, id, &s) && !s.up_gem_bytes && !s.up_burst_lost);
 	}
 	/* The hardware DBA's own poll is the only reader there */
 	cnt_tcont[0] = 1U;
-	o->dba_pl[1] = 77U;
+	o->dba_pl[0] = 77U;
 	ctx.dba_hw = true;
 	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && !s.tcont_valid && s.tcont_polled);
 	o->dba_ctr_valid = true;
-	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.tcont_valid && s.tcont_payload[1] == 77U);
+	assert(!zx201_olt_onu_stats(&ctx, 0, &s) && s.tcont_valid && s.omcc_payload == 77U);
 	assert(cnt_tcont[0] == 1U);
 	o->dba_ctr_valid = false;
 	ctx.dba_hw = false;
@@ -835,7 +834,7 @@ static void test_onu_stats(void)
 		assert(s.up_ploam_valid == 0x55555555U);
 	}
 	/* The T-CONT words come last: without them the rest is still good */
-	for (unsigned int n = 14; n <= 17U; n++) {
+	for (unsigned int n = 14; n <= 15U; n++) {
 		cnt_reads = 0;
 		cnt_stuck = n;
 		cnt_up[16] = 5U;

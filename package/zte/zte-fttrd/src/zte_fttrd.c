@@ -1027,17 +1027,15 @@ static int ubus_fttr_onu_stats(struct ubus_context *ctx, struct ubus_object *obj
 	blobmsg_add_u64(&b, "up_gem_bytes", stats.up_gem_bytes);
 	blobmsg_add_u64(&b, "down_gem_frames", stats.down_gem_frames);
 	blobmsg_add_u64(&b, "down_payload_bytes", stats.down_payload_bytes);
-	/* Raw words, not known to clear on read; source "poll": hardware DBA, as
-	 * the last poll read them
+	/* Raw words of the OMCC; source "poll": hardware DBA, as the last poll
+	 * read them
 	 */
 	if (stats.tcont_valid) {
 		void *t = blobmsg_open_table(&b, "tcont");
 
 		blobmsg_add_string(&b, "source", stats.tcont_polled ? "poll" : "read");
-		blobmsg_add_u32(&b, "omcc_payload_raw", stats.tcont_payload[0]);
-		blobmsg_add_u32(&b, "omcc_idle_raw", stats.tcont_idle[0]);
-		blobmsg_add_u32(&b, "data_payload_raw", stats.tcont_payload[1]);
-		blobmsg_add_u32(&b, "data_idle_raw", stats.tcont_idle[1]);
+		blobmsg_add_u32(&b, "omcc_payload_raw", stats.omcc_payload);
+		blobmsg_add_u32(&b, "omcc_idle_raw", stats.omcc_idle);
 		blobmsg_close_table(&b, t);
 	}
 	return ubus_send_reply(ctx, req, b.head);

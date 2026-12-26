@@ -3152,17 +3152,15 @@ int zx201_olt_onu_stats(struct fttr_ctx *ctx, unsigned int id,
 	/* Last, and not worth the rest of the reply if it fails: that is cleared */
 	s.tcont_polled = ctx->dba_hw;
 	s.tcont_valid = !ctx->dba_hw || o->dba_ctr_valid;
-	for (unsigned int k = 0; k < 2U && s.tcont_valid; k++) {
-		const uint32_t a = (k ? o->alloc_id : o->onu_id) * 2U;
+	if (ctx->dba_hw && s.tcont_valid) {
+		s.omcc_payload = o->dba_pl[0];
+		s.omcc_idle = o->dba_idle[0];
+	} else if (!ctx->dba_hw) {
+		const uint32_t a = (uint32_t)o->onu_id * 2U;
 
-		if (ctx->dba_hw) {
-			s.tcont_payload[k] = o->dba_pl[k];
-			s.tcont_idle[k] = o->dba_idle[k];
-		} else {
-			s.tcont_valid =
-				zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a, &s.tcont_payload[k]) == 0 &&
-				zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a + 1U, &s.tcont_idle[k]) == 0;
-		}
+		s.tcont_valid =
+			zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a, &s.omcc_payload) == 0 &&
+			zx201_urx_read(ctx, ZX201_URX_MEM_TCONT_STAT, a + 1U, &s.omcc_idle) == 0;
 	}
 
 	*stats = s;
